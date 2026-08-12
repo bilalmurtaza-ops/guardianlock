@@ -27,15 +27,22 @@ class AppLockService : Service() {
 
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent?.action == Intent.ACTION_SCREEN_OFF) {
-                UnlockTracker.lockAll()
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF -> {
+                    UnlockTracker.isScreenOn = false
+                    UnlockTracker.lockAll()
+                }
+                Intent.ACTION_SCREEN_ON -> UnlockTracker.isScreenOn = true
             }
         }
     }
 
     override fun onCreate() {
         super.onCreate()
-        val filter = IntentFilter(Intent.ACTION_SCREEN_OFF)
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+        }
         ContextCompat.registerReceiver(this, screenReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
     }
 

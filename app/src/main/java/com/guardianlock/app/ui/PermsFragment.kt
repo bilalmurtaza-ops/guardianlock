@@ -18,6 +18,7 @@ import android.view.ViewGroup
 import android.view.accessibility.AccessibilityManager
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.fragment.app.Fragment
 import com.guardianlock.app.R
 import com.guardianlock.app.receiver.AdminReceiver
@@ -27,6 +28,14 @@ class PermsFragment : Fragment() {
     private lateinit var permissionSection: LinearLayout
     private lateinit var statusContainer: LinearLayout
     private lateinit var statusText: TextView
+
+    // Must be registered unconditionally at field-init time (before the fragment
+    // reaches CREATED), regardless of API level — that's an ActivityResultRegistry
+    // requirement, not something you can defer into an SDK_INT check.
+    private val notificationPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+            if (::statusText.isInitialized) updatePermissionStatus()
+        }
 
     override fun onCreateView(
         inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?
@@ -82,9 +91,7 @@ class PermsFragment : Fragment() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             view.findViewById<View>(R.id.notificationRow).visibility = View.VISIBLE
             view.findViewById<View>(R.id.btnNotification).setOnClickListener {
-                requestPermissions(
-                    arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 1002
-                )
+                notificationPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
             }
         }
     }

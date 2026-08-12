@@ -132,30 +132,36 @@ class LockAccessibilityService : AccessibilityService() {
     private val pollRunnable: Runnable = object : Runnable {
         override fun run() {
             if (!pollingActive) return
-            try {
-                val usm = getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager
-                if (usm != null) {
-                    val now = System.currentTimeMillis()
-                    val events = usm.queryEvents(now - 3000, now)
-                    val event = android.app.usage.UsageEvents.Event()
-                    var topPkg: String? = null
-                    var matchTime = 0L
+            // Nothing can change foreground-app-wise while the screen is off — skip
+            // the UsageStatsManager query entirely to avoid burning battery on a
+            // 1200ms timer around the clock. Still re-posts so polling resumes
+            // instantly the moment the screen comes back on.
+            if (UnlockTracker.isScreenOn) {
+                try {
+                    val usm = getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager
+                    if (usm != null) {
+                        val now = System.currentTimeMillis()
+                        val events = usm.queryEvents(now - 3000, now)
+                        val event = android.app.usage.UsageEvents.Event()
+                        var topPkg: String? = null
+                        var matchTime = 0L
 
-                    while (events != null && events.hasNextEvent()) {
-                        events.getNextEvent(event)
-                        if (event.eventType == 1) { // ACTIVITY_RESUMED (1) (constant added in API 28, raw value 1 exists since 21)
-                            if (event.timeStamp > matchTime) {
-                                matchTime = event.timeStamp
-                                topPkg = event.packageName
+                        while (events != null && events.hasNextEvent()) {
+                            events.getNextEvent(event)
+                            if (event.eventType == 1) { // ACTIVITY_RESUMED (1) (constant added in API 28, raw value 1 exists since 21)
+                                if (event.timeStamp > matchTime) {
+                                    matchTime = event.timeStamp
+                                    topPkg = event.packageName
+                                }
                             }
                         }
+                        if (topPkg != null) {
+                            handleForegroundChange(topPkg)
+                        }
                     }
-                    if (topPkg != null) {
-                        handleForegroundChange(topPkg)
-                    }
+                } catch (t: Throwable) {
+                    // Ignore any exception or error (like NoSuchMethodError on older APIs)
                 }
-            } catch (t: Throwable) {
-                // Ignore any exception or error (like NoSuchMethodError on older APIs)
             }
             handler.postDelayed(this, pollInterval)
         }

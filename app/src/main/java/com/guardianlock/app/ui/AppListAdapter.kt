@@ -5,6 +5,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageView
 import android.widget.TextView
+import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.RecyclerView
 import com.guardianlock.app.R
 import com.guardianlock.app.model.AppInfo
@@ -14,13 +15,17 @@ class AppListAdapter(
     private val onToggle: (AppInfo, Boolean) -> Unit
 ) : RecyclerView.Adapter<AppListAdapter.AppViewHolder>() {
 
+    init {
+        setHasStableIds(true)
+    }
+
     /** Filtered subset currently displayed. */
     private var filteredApps: MutableList<AppInfo> = apps
     private var currentQuery: String = ""
 
     fun filter(query: String) {
         currentQuery = query.trim().lowercase()
-        filteredApps = if (currentQuery.isEmpty()) {
+        val newFiltered = if (currentQuery.isEmpty()) {
             apps
         } else {
             apps.filter {
@@ -28,11 +33,18 @@ class AppListAdapter(
                 it.packageName.lowercase().contains(currentQuery)
             }.toMutableList()
         }
-        notifyDataSetChanged()
+        // DiffUtil instead of notifyDataSetChanged(): a full rebind on every keystroke
+        // flickers and throws away in-flight item state; this only touches rows that
+        // actually entered/left/moved within the filtered set.
+        val diff = DiffUtil.calculateDiff(AppDiffCallback(filteredApps, newFiltered))
+        filteredApps = newFiltered
+        diff.dispatchUpdatesTo(this)
     }
 
     /** Re-apply current filter (call after the backing list changes). */
     fun refilter() = filter(currentQuery)
+
+    override fun getItemId(position: Int): Long = filteredApps[position].packageName.hashCode().toLong()
 
     class AppViewHolder(view: View) : RecyclerView.ViewHolder(view) {
         val icon: ImageView = view.findViewById(R.id.appIcon)
@@ -59,17 +71,17 @@ class AppListAdapter(
         holder.lockSwitch.setChecked(app.isLocked, animate = false)
         holder.lockSwitch.onCheckedChangeListener = { isChecked ->
             val updatedApp = app.copy(isLocked = isChecked)
-            
+
             // Update master record
             val masterIndex = apps.indexOfFirst { it.packageName == app.packageName }
             if (masterIndex >= 0) apps[masterIndex] = updatedApp
-            
+
             // Update filter record so scrolling maintains state
             if (filteredApps !== apps) {
                 val filterIndex = filteredApps.indexOfFirst { it.packageName == app.packageName }
                 if (filterIndex >= 0) filteredApps[filterIndex] = updatedApp
             }
-            
+
             onToggle(app, isChecked)
             // Removed refilter() / notifyDataSetChanged() entirely here to allow the toggle animation to play smoothly
         }
@@ -80,4 +92,18 @@ class AppListAdapter(
     }
 
     override fun getItemCount() = filteredApps.size
+}
+
+private class AppDiffCallback(
+    private val oldList: List<AppInfo>,
+    private val newList: List<AppInfo>
+) : DiffUtil.Callback() {
+    override fun getOldListSize() = oldList.size
+    override fun getNewListSize() = newList.size
+
+    override fun areItemsTheSame(oldItemPosition: Int, newItemPosition: Int): Boolean =
+        oldList[oldItemPosition].packageName == newList[newItemPosition].packageName
+
+    override fun areContentsTheSame(oldItemPosition: Int, newItemPosition: Int): Boolean =
+        oldList[oldItemPosition] == newList[newItemPosition] // AppInfo is a data class
 }

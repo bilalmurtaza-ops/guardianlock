@@ -1,5 +1,6 @@
 package com.guardianlock.app.ui
 
+import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Bundle
 import android.text.Editable
@@ -10,13 +11,23 @@ import android.view.ViewGroup
 import android.widget.EditText
 import android.widget.TextView
 import androidx.fragment.app.Fragment
+import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.guardianlock.app.R
 import com.guardianlock.app.data.PreferenceManager
 import com.guardianlock.app.model.AppInfo
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class AppsFragment : Fragment() {
+
+    private companion object {
+        const val SEARCH_DEBOUNCE_MS = 200L
+    }
 
     private lateinit var prefManager: PreferenceManager
     private lateinit var appListRecyclerView: RecyclerView
@@ -24,6 +35,7 @@ class AppsFragment : Fragment() {
     private lateinit var lockedCountText: TextView
     private lateinit var searchBar: EditText
     private val apps = mutableListOf<AppInfo>()
+    private var searchDebounceJob: Job? = null
 
     override fun onCreateView(
         inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?
@@ -40,7 +52,12 @@ class AppsFragment : Fragment() {
         searchBar.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
-                appListAdapter.filter(s?.toString().orEmpty())
+                val query = s?.toString().orEmpty()
+                searchDebounceJob?.cancel()
+                searchDebounceJob = viewLifecycleOwner.lifecycleScope.launch {
+                    delay(SEARCH_DEBOUNCE_MS)
+                    appListAdapter.filter(query)
+                }
             }
             override fun afterTextChanged(s: Editable?) {}
         })
@@ -65,18 +82,36 @@ class AppsFragment : Fragment() {
         if (::lockedCountText.isInitialized) updateLockedCount()
     }
 
+    /**
+     * PackageManager enumeration + icon decoding for every installed app is
+     * genuinely slow on a phone with hundreds of apps — doing it synchronously
+     * on the main thread (as this used to) is a guaranteed jank/ANR risk.
+     * viewLifecycleOwner.lifecycleScope auto-cancels this if the view is torn
+     * down mid-load, so there's no risk of touching a dead RecyclerView.
+     */
     private fun loadApps() {
-        val ctx = requireContext()
-        val pm = ctx.packageManager
-        val installedApps = pm.getInstalledApplications(PackageManager.GET_META_DATA)
+        val ctx = requireContext().applicationContext
         val lockedApps = prefManager.getLockedApps()
 
-        apps.clear()
+        viewLifecycleOwner.lifecycleScope.launch {
+            val loaded = withContext(Dispatchers.IO) { buildAppList(ctx, lockedApps) }
+            apps.clear()
+            apps.addAll(loaded)
+            appListAdapter.refilter()
+            updateLockedCount()
+        }
+    }
+
+    private fun buildAppList(ctx: Context, lockedApps: Set<String>): List<AppInfo> {
+        val pm = ctx.packageManager
+        val installedApps = pm.getInstalledApplications(PackageManager.GET_META_DATA)
+
+        val result = ArrayList<AppInfo>(installedApps.size)
         for (appInfo in installedApps) {
             if (appInfo.packageName == ctx.packageName) continue
             if (pm.getLaunchIntentForPackage(appInfo.packageName) == null) continue
 
-            apps.add(
+            result.add(
                 AppInfo(
                     packageName = appInfo.packageName,
                     appName = pm.getApplicationLabel(appInfo).toString(),
@@ -86,9 +121,8 @@ class AppsFragment : Fragment() {
             )
         }
 
-        apps.sortWith(compareByDescending<AppInfo> { it.isLocked }.thenBy { it.appName.lowercase() })
-        appListAdapter.refilter()
-        updateLockedCount()
+        result.sortWith(compareByDescending<AppInfo> { it.isLocked }.thenBy { it.appName.lowercase() })
+        return result
     }
 
     private fun updateLockedCount() {
