@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- CHECKED: dark thumb + bright white status dot (visible against white track) -->
+    <item android:state_checked="true">
+        <layer-list>
+            <!-- Dark thumb body with a faint white rim -->
+            <item>
+                <shape android:shape="oval">
+                    <solid android:color="#0C0C10" />
+                    <stroke android:width="0.5dp" android:color="#20FFFFFF" />
+                    <size android:width="24dp" android:height="24dp" />
+                </shape>
+            </item>
+            <!-- Bright white status dot centered -->
+            <item
+                android:width="7dp"
+                android:height="7dp"
+                android:gravity="center">
+                <shape android:shape="oval">
+                    <solid android:color="#E8FFFFFF" />
+                </shape>
+            </item>
+        </layer-list>
+    </item>
+    <!-- UNCHECKED: dark thumb + dim gray status dot -->
+    <item>
+        <layer-list>
+            <!-- Dark thumb body -->
+            <item>
+                <shape android:shape="oval">
+                    <solid android:color="#0C0C10" />
+                    <stroke android:width="0.5dp" android:color="#12FFFFFF" />
+                    <size android:width="24dp" android:height="24dp" />
+                </shape>
+            </item>
+            <!-- Dim status dot centered -->
+            <item
+                android:width="5dp"
+                android:height="5dp"
+                android:gravity="center">
+                <shape android:shape="oval">
+                    <solid android:color="#33FFFFFF" />
+                </shape>
+            </item>
+        </layer-list>
+    </item>
+</selector>

@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Base -->
+    <color name="background">#FF050508</color>
+    <color name="surface">#FF121212</color>
+    <color name="surface_elevated">#FF1E1E1E</color>
+    <color name="primary">#F0FFFFFF</color>
+    <color name="primary_dark">#CCFFFFFF</color>
+    <color name="text_primary">#F0FFFFFF</color>
+    <color name="text_secondary">#99FFFFFF</color>
+    <color name="text_disabled">#FF666666</color>
+    <color name="error">#FFFF6B6B</color>
+    <color name="accent_green">#FF69F0AE</color>
+    <color name="accent_orange">#FFFFAB40</color>
+    <color name="divider">#12FFFFFF</color>
+    <color name="numpad_bg">#FF1A1A1A</color>
+    <color name="numpad_ripple">#33FFFFFF</color>
+
+    <!-- Glass Material -->
+    <color name="glass_bg">#0AFFFFFF</color>
+    <color name="glass_surface">#10FFFFFF</color>
+    <color name="glass_border">#18FFFFFF</color>
+    <color name="glass_elevated">#15FFFFFF</color>
+    <color name="glass_ripple">#22FFFFFF</color>
+    <color name="glass_numpad">#0DFFFFFF</color>
+    <color name="glass_dot_border">#40FFFFFF</color>
+</resources>

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">GuardianLock</string>
+    <string name="accessibility_service_description">GuardianLock uses this service to detect when locked apps are opened and display the lock screen. This service does not collect or share any data.</string>
+    <string name="device_admin_description">Enabling device admin prevents GuardianLock from being uninstalled without your permission, keeping your app locks secure.</string>
+</resources>
