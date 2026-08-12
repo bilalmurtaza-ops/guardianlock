@@ -1,0 +1,4 @@
+-keep class com.guardianlock.app.receiver.AdminReceiver { *; }
+-keep class com.guardianlock.app.service.LockAccessibilityService { *; }
+-keep class com.guardianlock.app.receiver.BootReceiver { *; }
+-keep class com.guardianlock.app.service.AppLockService { *; }
