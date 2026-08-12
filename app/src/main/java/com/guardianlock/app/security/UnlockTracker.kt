@@ -17,6 +17,15 @@ object UnlockTracker {
     @Volatile
     var currentForegroundPackage: String? = null
 
+    /**
+     * Updated by AppLockService's screen on/off receiver. LockAccessibilityService's
+     * UsageStats polling fallback checks this to skip work while the screen is off —
+     * no foreground-app change can matter then, so there's no reason to burn battery
+     * polling every 1200ms around the clock.
+     */
+    @Volatile
+    var isScreenOn: Boolean = true
+
     fun unlock(packageName: String) {
         unlockedApps[packageName] = true
     }

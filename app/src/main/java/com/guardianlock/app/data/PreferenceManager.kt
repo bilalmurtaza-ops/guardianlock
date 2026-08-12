@@ -11,22 +11,36 @@ class PreferenceManager(context: Context) {
 
     private val prefs: SharedPreferences = createEncryptedPrefs(context.applicationContext)
 
-    // NOTE: No in-memory cache for lockedApps. EncryptedSharedPreferences
-    // listeners don't fire reliably across different instances (the accessibility
-    // service creates its own PreferenceManager). Reading from prefs each time
-    // is safe — the accessibility service's currentForegroundPackage guard
-    // prevents repeated reads for the same app.
-
     companion object {
         private const val PREFS_NAME = "guardian_lock_prefs"
         private const val KEY_PIN_HASH = "pin_hash"
         private const val KEY_PIN_SALT = "pin_salt"
+        private const val KEY_PIN_ITERATIONS = "pin_iterations"
         private const val KEY_LOCKED_APPS = "locked_apps"
         private const val KEY_SETUP_COMPLETE = "setup_complete"
         private const val KEY_FAILED_ATTEMPTS = "failed_attempts"
         private const val KEY_LOCKOUT_UNTIL = "lockout_until"
         private const val KEY_WINK_ANIMATION = "wink_animation_enabled"
         private const val KEY_HAPTIC_FEEDBACK = "haptic_feedback_enabled"
+
+        // Iteration count implied by any PIN saved before KEY_PIN_ITERATIONS existed.
+        // Never change this — it's how old installs keep verifying correctly.
+        private const val LEGACY_PIN_ITERATIONS = 120_000
+
+        // ── Process-wide caches ──────────────────────────────────────────
+        // MainActivity/AppsFragment, LockAccessibilityService, LockScreenActivity,
+        // PinSetupActivity, etc. each construct their own PreferenceManager, but
+        // they all wrap the same underlying encrypted file. A *companion object*
+        // cache is genuinely static — every instance in the process shares this
+        // exact state — so a write from one instance is immediately visible to
+        // all others without re-hitting (and re-decrypting) EncryptedSharedPreferences.
+        // That's the property an instance-level cache can never have, which is why
+        // one wasn't used before: getLockedApps() used to hit disk on every single
+        // foreground-app change reported by the accessibility service.
+        @Volatile private var lockedAppsCache: Set<String>? = null
+        @Volatile private var failedAttemptsCache: Int? = null
+        @Volatile private var lockoutUntilCache: Long? = null
+        private val cacheLock = Any()
 
         private fun createEncryptedPrefs(context: Context): SharedPreferences {
             return try {
@@ -64,31 +78,29 @@ class PreferenceManager(context: Context) {
         get() = prefs.getBoolean(KEY_HAPTIC_FEEDBACK, true)
         set(value) = prefs.edit().putBoolean(KEY_HAPTIC_FEEDBACK, value).apply()
 
-    // In-memory cache for lockout state to avoid repeated encrypted storage reads
-    private var cachedFailedAttempts: Int? = null
-    private var cachedLockoutUntil: Long? = null
-
     var failedAttempts: Int
-        get() = cachedFailedAttempts ?: prefs.getInt(KEY_FAILED_ATTEMPTS, 0).also { cachedFailedAttempts = it }
+        get() = failedAttemptsCache ?: prefs.getInt(KEY_FAILED_ATTEMPTS, 0).also { failedAttemptsCache = it }
         set(value) {
-            cachedFailedAttempts = value
+            failedAttemptsCache = value
             prefs.edit().putInt(KEY_FAILED_ATTEMPTS, value).apply()
         }
 
     var lockoutUntil: Long
-        get() = cachedLockoutUntil ?: prefs.getLong(KEY_LOCKOUT_UNTIL, 0L).also { cachedLockoutUntil = it }
+        get() = lockoutUntilCache ?: prefs.getLong(KEY_LOCKOUT_UNTIL, 0L).also { lockoutUntilCache = it }
         set(value) {
-            cachedLockoutUntil = value
+            lockoutUntilCache = value
             prefs.edit().putLong(KEY_LOCKOUT_UNTIL, value).apply()
         }
 
     fun savePin(pin: String) {
         val salt = CryptoManager.generateSalt()
-        val hash = CryptoManager.hashPin(pin, salt)
+        val iterations = CryptoManager.DEFAULT_ITERATIONS
+        val hash = CryptoManager.hashPin(pin, salt, iterations)
 
         prefs.edit()
             .putString(KEY_PIN_HASH, Base64.encodeToString(hash, Base64.NO_WRAP))
             .putString(KEY_PIN_SALT, Base64.encodeToString(salt, Base64.NO_WRAP))
+            .putInt(KEY_PIN_ITERATIONS, iterations)
             .putBoolean(KEY_SETUP_COMPLETE, true)
             .apply()
     }
@@ -96,20 +108,30 @@ class PreferenceManager(context: Context) {
     fun verifyPin(pin: String): Boolean {
         val hashStr = prefs.getString(KEY_PIN_HASH, null) ?: return false
         val saltStr = prefs.getString(KEY_PIN_SALT, null) ?: return false
+        // Missing key = a PIN saved before iterations were tracked explicitly.
+        val iterations = prefs.getInt(KEY_PIN_ITERATIONS, LEGACY_PIN_ITERATIONS)
 
         val hash = Base64.decode(hashStr, Base64.NO_WRAP)
         val salt = Base64.decode(saltStr, Base64.NO_WRAP)
 
-        return CryptoManager.verifyPin(pin, salt, hash)
+        return CryptoManager.verifyPin(pin, salt, hash, iterations)
     }
 
     fun getLockedApps(): Set<String> {
-        return prefs.getStringSet(KEY_LOCKED_APPS, emptySet()) ?: emptySet()
+        lockedAppsCache?.let { return it }
+        synchronized(cacheLock) {
+            lockedAppsCache?.let { return it }
+            val loaded = (prefs.getStringSet(KEY_LOCKED_APPS, emptySet()) ?: emptySet()).toSet()
+            lockedAppsCache = loaded
+            return loaded
+        }
     }
 
     fun setLockedApps(apps: Set<String>) {
+        val snapshot = apps.toSet() // immutable — safe to publish via the volatile cache as-is
+        synchronized(cacheLock) { lockedAppsCache = snapshot }
         // Always pass a new HashSet to ensure SharedPreferences detects the change
-        prefs.edit().putStringSet(KEY_LOCKED_APPS, HashSet(apps)).apply()
+        prefs.edit().putStringSet(KEY_LOCKED_APPS, HashSet(snapshot)).apply()
     }
 
     fun addLockedApp(packageName: String) {
