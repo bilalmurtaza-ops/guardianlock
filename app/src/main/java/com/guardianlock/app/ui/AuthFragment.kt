@@ -8,8 +8,13 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.fragment.app.Fragment
+import androidx.lifecycle.lifecycleScope
 import com.guardianlock.app.R
 import com.guardianlock.app.data.PreferenceManager
+import com.guardianlock.app.security.LockoutPolicy
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class AuthFragment : Fragment() {
 
@@ -31,7 +36,7 @@ class AuthFragment : Fragment() {
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
-        prefManager = PreferenceManager(requireContext())
+        prefManager = PreferenceManager.getInstance(requireContext())
 
         currentPinInput = view.findViewById(R.id.currentPinInput)
         newPinInput = view.findViewById(R.id.newPinInput)
@@ -42,30 +47,34 @@ class AuthFragment : Fragment() {
         winkToggle = view.findViewById(R.id.winkToggle)
         hapticToggle = view.findViewById(R.id.hapticToggle)
 
-        // --- Wink toggle ---
         winkToggle.isChecked = prefManager.isWinkAnimationEnabled
         winkToggle.onCheckedChangeListener = { isChecked ->
             prefManager.isWinkAnimationEnabled = isChecked
         }
 
-        // --- Haptic feedback toggle ---
         hapticToggle.isChecked = prefManager.isHapticFeedbackEnabled
         hapticToggle.onCheckedChangeListener = { isChecked ->
             prefManager.isHapticFeedbackEnabled = isChecked
         }
 
-        // --- Change PIN ---
         btnSave.setOnClickListener { attemptChangePIN() }
     }
 
     private fun attemptChangePIN() {
         if (isSaving) return
 
+        val remainingLockoutMs = (prefManager.lockoutUntil - System.currentTimeMillis())
+            .coerceAtMost(LockoutPolicy.LONG_LOCKOUT_MS)
+        if (remainingLockoutMs > 0L) {
+            val secs = (remainingLockoutMs / 1000L).toInt() + 1
+            showMessage("Too many attempts. Try again in ${secs}s", isError = true)
+            return
+        }
+
         val current = currentPinInput.text.toString()
         val newPin = newPinInput.text.toString()
         val confirm = confirmPinInput.text.toString()
 
-        // Validate inputs
         if (current.length != 4) {
             showMessage("Enter your current 4-digit PIN", isError = true)
             return
@@ -88,35 +97,44 @@ class AuthFragment : Fragment() {
         btnSave.alpha = 0.5f
         showMessage("Verifying…", isError = false)
 
-        // Run PBKDF2 verification off the main thread
-        Thread {
+        viewLifecycleOwner.lifecycleScope.launch {
             val isCorrect = try {
-                prefManager.verifyPin(current)
+                withContext(Dispatchers.Default) {
+                    val ok = prefManager.verifyPin(current)
+                    if (ok) {
+                        prefManager.savePin(newPin)
+                    }
+                    ok
+                }
             } catch (_: Exception) {
                 false
             }
 
+            isSaving = false
+            btnSave.isEnabled = true
+            btnSave.alpha = 1f
+
             if (isCorrect) {
-                // Save new PIN (also does fresh salt + PBKDF2 hash)
-                prefManager.savePin(newPin)
-            }
-
-            val ctx = context ?: return@Thread
-            requireActivity().runOnUiThread {
-                isSaving = false
-                btnSave.isEnabled = true
-                btnSave.alpha = 1f
-
-                if (isCorrect) {
-                    showMessage("PIN changed successfully", isError = false)
-                    currentPinInput.text.clear()
-                    newPinInput.text.clear()
-                    confirmPinInput.text.clear()
+                prefManager.failedAttempts = 0
+                prefManager.lockoutUntil = 0L
+                showMessage("PIN changed successfully", isError = false)
+                currentPinInput.text.clear()
+                newPinInput.text.clear()
+                confirmPinInput.text.clear()
+            } else {
+                val attempts = prefManager.failedAttempts + 1
+                prefManager.failedAttempts = attempts
+                val lockoutMs = LockoutPolicy.lockoutDurationMs(attempts)
+                if (lockoutMs != null) {
+                    prefManager.lockoutUntil = System.currentTimeMillis() + lockoutMs
+                    val secs = (lockoutMs / 1000L).toInt()
+                    showMessage("Too many attempts. Try again in ${secs}s", isError = true)
                 } else {
-                    showMessage("Current PIN is incorrect", isError = true)
+                    val remaining = LockoutPolicy.ATTEMPTS_FOR_SHORT_LOCKOUT - attempts
+                    showMessage("Current PIN is incorrect ($remaining left)", isError = true)
                 }
             }
-        }.start()
+        }
     }
 
     private fun showMessage(text: String, isError: Boolean) {
@@ -133,22 +151,5 @@ class AuthFragment : Fragment() {
             messageContainer.setBackgroundResource(R.drawable.bg_status_green)
         }
         messageContainer.visibility = View.VISIBLE
-    }
-
-    private fun springBounce(view: View) {
-        view.animate().cancel()
-        view.animate()
-            .scaleX(0.9f)
-            .scaleY(0.9f)
-            .setDuration(100)
-            .withEndAction {
-                view.animate()
-                    .scaleX(1.0f)
-                    .scaleY(1.0f)
-                    .setInterpolator(android.view.animation.OvershootInterpolator())
-                    .setDuration(200)
-                    .start()
-            }
-            .start()
     }
 }

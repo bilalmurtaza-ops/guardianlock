@@ -22,6 +22,8 @@ class ElasticTouchListener(
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouch(v: View, event: MotionEvent): Boolean {
+        if (!v.isEnabled) return false
+
         val maxTranslation = maxTranslationDp * v.resources.displayMetrics.density
 
         when (event.actionMasked) {
@@ -33,7 +35,7 @@ class ElasticTouchListener(
                 v.animate()
                     .scaleX(scaleDown)
                     .scaleY(scaleDown)
-                    .setDuration(150)
+                    .setDuration(130)
                     .setInterpolator(DecelerateInterpolator(2f))
                     .start()
             }
@@ -62,8 +64,8 @@ class ElasticTouchListener(
             .scaleY(1f)
             .translationX(0f)
             .translationY(0f)
-            .setDuration(500)
-            .setInterpolator(OvershootInterpolator(3.5f))
+            .setDuration(420)
+            .setInterpolator(OvershootInterpolator(3.2f))
             .start()
     }
 }

@@ -1,77 +1,201 @@
 package com.guardianlock.app.service
 
 import android.accessibilityservice.AccessibilityService
+import android.app.KeyguardManager
+import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
-import android.os.Handler
-import android.os.Looper
+import android.os.Build
+import android.os.PowerManager
+import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityWindowInfo
+import androidx.core.content.ContextCompat
+import com.guardianlock.app.data.AppMetadataCache
 import com.guardianlock.app.data.PreferenceManager
 import com.guardianlock.app.security.UnlockTracker
+import com.guardianlock.app.ui.LockOverlayController
 import com.guardianlock.app.ui.LockScreenActivity
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class LockAccessibilityService : AccessibilityService() {
 
+    companion object {
+        private const val USAGE_POLL_INTERVAL_MS = 500L
+        private const val EVENT_SUPPRESS_POLL_WINDOW_MS = 150L
+
+        @Volatile
+        var isRunning: Boolean = false
+            private set
+    }
+
     private lateinit var prefManager: PreferenceManager
-    private lateinit var launcherPackages: Set<String>
-    private val handler = Handler(Looper.getMainLooper())
+    @Volatile
+    private var launcherPackages: Set<String> = emptySet()
 
-    // Polling fallback: catches apps that never fire TYPE_WINDOW_STATE_CHANGED
-    // (single-Activity Compose apps, Flutter apps, some games, etc.).
-    private var pollingActive = false
-    private val pollInterval = 1200L // ms
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private lateinit var overlayController: LockOverlayController
 
-    // System/transient packages to ignore — keyboards, overlays, system UI.
-    // Uses prefix matching so all sub-packages are covered.
-    private val systemPrefixes = listOf(
-        "com.android.systemui",
-        "com.google.android.packageinstaller",
-        "com.google.android.permissioncontroller",
-        "com.samsung.android.permissioncontroller",
-        "com.samsung.android.honeyboard",
-        "com.samsung.android.app.routines",
-        "com.samsung.android.incallui",
-        "com.samsung.android.app.cocktailbarservice",
-        "com.google.android.inputmethod",
-        "com.samsung.android.inputmethod",
-        "com.swiftkey.swiftkeyconfigurator",
-        "com.touchtype.swiftkey",
-        "com.microsoft.swiftkey",
-        "com.google.android.gms",
-        "android"
-    )
+    private var powerManager: PowerManager? = null
+    private var keyguardManager: KeyguardManager? = null
+    private var pollingJob: Job? = null
+    private var receiversRegistered = false
 
-    // Overlay / assistant packages — treated as transparent layers.
-    private val overlayPrefixes = listOf(
-        "com.google.android.googlequicksearchbox",   // Circle to Search / Google Assistant
-        "com.google.android.apps.bard",              // Google Gemini
-        "com.google.android.apps.search.assistant",  // Google Assistant standalone
-        "com.google.android.as",                     // Android System Intelligence
-        "com.google.android.musicsearch",            // Music search via assistant
-        "com.samsung.android.app.smartcapture",      // Screenshot toolbar
-        "com.samsung.android.capture",               // Screen capture
-        "com.samsung.android.app.clipboardedge",     // Clipboard panel
-        "com.samsung.android.game.gametools",        // Game Tools
-        "com.samsung.android.app.cocktailbarservice",// Edge panels
-        "com.samsung.android.sidegesturepad",        // Side gesture
-        "com.samsung.android.app.spage",             // Samsung Free
-        "com.samsung.android.smartsuggestions",      // Smart suggestions
-        "com.android.systemui",                      // Volume, power, biometric
-        "com.android.settings"                       // Quick Settings
-    )
+    @Volatile
+    private var lastAccessibilityEventAtMs = 0L
 
-    override fun onCreate() {
-        super.onCreate()
-        prefManager = PreferenceManager(this)
+    @Volatile
+    private var lastWindowStatePackage: String? = null
+
+    @Volatile
+    private var lastWindowStateClassName: String? = null
+
+    @Volatile
+    private var lastProcessedUsageEventTs = 0L
+
+    private val screenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF -> {
+                    UnlockTracker.isScreenOn = false
+                    UnlockTracker.lockAll()
+                    overlayController.dismiss(immediate = true)
+                }
+                Intent.ACTION_USER_PRESENT -> {
+                    UnlockTracker.isScreenOn = true
+                    checkVisibleWindowsNow()
+                }
+                Intent.ACTION_SCREEN_ON -> {
+                    UnlockTracker.isScreenOn = true
+                    if (keyguardManager?.isKeyguardLocked == false) {
+                        checkVisibleWindowsNow()
+                    }
+                }
+            }
+        }
+    }
+
+    private val packageReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            launcherPackages = resolveLauncherPackages()
+        }
+    }
+
+    override fun onServiceConnected() {
+        super.onServiceConnected()
+        isRunning = true
+
+        prefManager = PreferenceManager.getInstance(this)
         launcherPackages = resolveLauncherPackages()
+        powerManager = getSystemService(PowerManager::class.java)
+        keyguardManager = getSystemService(KeyguardManager::class.java)
+        UnlockTracker.isScreenOn = powerManager?.isInteractive ?: true
+
+        overlayController = LockOverlayController(
+            serviceContext = this,
+            scope = serviceScope,
+            prefManager = prefManager,
+            onBackPressed = { performGlobalAction(GLOBAL_ACTION_HOME) }
+        )
+        overlayController.prewarm()
+
+        registerServiceReceivers()
+
+        serviceScope.launch(Dispatchers.IO) {
+            prefManager.prewarm()
+            AppMetadataCache.prewarm(this@LockAccessibilityService, prefManager.getLockedApps())
+        }
+
+        ensureForegroundServiceRunning()
         startPolling()
     }
 
+    override fun onUnbind(intent: Intent?): Boolean {
+        teardown()
+        return super.onUnbind(intent)
+    }
+
     override fun onDestroy() {
-        stopPolling()
+        teardown()
         super.onDestroy()
+    }
+
+    private fun teardown() {
+        isRunning = false
+        pollingJob?.cancel()
+        pollingJob = null
+        unregisterServiceReceivers()
+        if (::overlayController.isInitialized) {
+            overlayController.destroy()
+        }
+        serviceScope.cancel()
+    }
+
+    private fun registerServiceReceivers() {
+        if (receiversRegistered) return
+        val screenFilter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_USER_PRESENT)
+        }
+        ContextCompat.registerReceiver(
+            this,
+            screenReceiver,
+            screenFilter,
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
+
+        val pkgFilter = IntentFilter().apply {
+            addAction(Intent.ACTION_PACKAGE_ADDED)
+            addAction(Intent.ACTION_PACKAGE_REMOVED)
+            addAction(Intent.ACTION_PACKAGE_REPLACED)
+            addDataScheme("package")
+        }
+        ContextCompat.registerReceiver(
+            this,
+            packageReceiver,
+            pkgFilter,
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
+        receiversRegistered = true
+    }
+
+    private fun unregisterServiceReceivers() {
+        if (!receiversRegistered) return
+        try {
+            unregisterReceiver(screenReceiver)
+        } catch (_: Exception) {
+        }
+        try {
+            unregisterReceiver(packageReceiver)
+        } catch (_: Exception) {
+        }
+        receiversRegistered = false
+    }
+
+    private fun ensureForegroundServiceRunning() {
+        try {
+            val intent = Intent(this, AppLockService::class.java)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(intent)
+            } else {
+                startService(intent)
+            }
+        } catch (_: Exception) {
+            // Android 14-17 may disallow starting FGS from background if exemptions aren't active.
+        }
     }
 
     private fun resolveLauncherPackages(): Set<String> {
@@ -80,131 +204,291 @@ class LockAccessibilityService : AccessibilityService() {
             .mapTo(HashSet()) { it.activityInfo.packageName }
     }
 
-    private fun isOverlayPackage(pkg: String): Boolean {
-        // Any Google app overlapping should NOT trigger lock screen for underlying app, per user requirements
-        if (pkg.startsWith("com.google.android.")) return true
-        return overlayPrefixes.any { pkg.startsWith(it) }
-    }
-
-    private fun isSystemPackage(pkg: String): Boolean {
-        return systemPrefixes.any { prefix ->
-            pkg == prefix || pkg.startsWith("$prefix.")
-        }
-    }
-
     // ── Accessibility event path ─────────────────────────────────────────
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (event == null) return
+        if (event == null || !isRunning) return
 
-        val packageName: String
+        lastAccessibilityEventAtMs = SystemClock.elapsedRealtime()
 
         when (event.eventType) {
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
-                packageName = event.packageName?.toString() ?: return
+                val pkg = event.packageName?.toString() ?: return
+                val cls = event.className?.toString()
+                lastWindowStatePackage = pkg
+                lastWindowStateClassName = cls
+                val snapshot = inspectWindows()
+                val isOverlayWindow = pkg in snapshot.overlayPackages
+                val underlyingVisible = UnlockTracker.currentForegroundPackage?.let {
+                    it in snapshot.visibleAppPackages
+                } ?: false
+                handleForegroundChange(
+                    packageName = pkg,
+                    className = cls,
+                    isOverlayWindow = isOverlayWindow,
+                    underlyingAppStillVisible = underlyingVisible,
+                    visibleAppPackages = snapshot.visibleAppPackages
+                )
             }
             AccessibilityEvent.TYPE_WINDOWS_CHANGED -> {
-                // Fallback: some apps only fire this. Use root window package.
-                packageName = try {
-                    rootInActiveWindow?.packageName?.toString() ?: return
-                } catch (_: Exception) { return }
+                checkVisibleWindowsNow()
             }
-            else -> return
         }
-
-        handleForegroundChange(packageName)
     }
 
     override fun onInterrupt() {}
 
-    // ── UsageStats polling fallback ──────────────────────────────────────
+    // ── Window inspection (handles Split Screen, Pop-up View, Overlays) ──
 
-    private fun startPolling() {
-        pollingActive = true
-        handler.post(pollRunnable)
-    }
+    private data class WindowSnapshot(
+        val visibleAppPackages: Set<String>,
+        val activeAppPackage: String?,
+        val overlayPackages: Set<String>
+    )
 
-    private fun stopPolling() {
-        pollingActive = false
-        handler.removeCallbacks(pollRunnable)
-    }
+    private fun inspectWindows(): WindowSnapshot {
+        val lockedApps = prefManager.getLockedApps()
+        val visibleApps = LinkedHashSet<String>()
+        val overlays = HashSet<String>()
+        var activeApp: String? = null
 
-    private val pollRunnable: Runnable = object : Runnable {
-        override fun run() {
-            if (!pollingActive) return
-            // Nothing can change foreground-app-wise while the screen is off — skip
-            // the UsageStatsManager query entirely to avoid burning battery on a
-            // 1200ms timer around the clock. Still re-posts so polling resumes
-            // instantly the moment the screen comes back on.
-            if (UnlockTracker.isScreenOn) {
-                try {
-                    val usm = getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager
-                    if (usm != null) {
-                        val now = System.currentTimeMillis()
-                        val events = usm.queryEvents(now - 3000, now)
-                        val event = android.app.usage.UsageEvents.Event()
-                        var topPkg: String? = null
-                        var matchTime = 0L
+        val windowList = try {
+            windows
+        } catch (_: Exception) {
+            null
+        }
 
-                        while (events != null && events.hasNextEvent()) {
-                            events.getNextEvent(event)
-                            if (event.eventType == 1) { // ACTIVITY_RESUMED (1) (constant added in API 28, raw value 1 exists since 21)
-                                if (event.timeStamp > matchTime) {
-                                    matchTime = event.timeStamp
-                                    topPkg = event.packageName
-                                }
+        if (!windowList.isNullOrEmpty()) {
+            for (win in windowList) {
+                val pkg = try {
+                    win.root?.packageName?.toString()
+                } catch (_: Exception) {
+                    null
+                } ?: continue
+
+                if (pkg == this.packageName) continue
+
+                when (win.type) {
+                    AccessibilityWindowInfo.TYPE_APPLICATION -> {
+                        if (!PackageClassifier.isAlwaysIgnoredSystemOrTransient(pkg, lockedApps)) {
+                            visibleApps.add(pkg)
+                            if (win.isActive || win.isFocused) {
+                                activeApp = pkg
                             }
                         }
-                        if (topPkg != null) {
-                            handleForegroundChange(topPkg)
-                        }
                     }
-                } catch (t: Throwable) {
-                    // Ignore any exception or error (like NoSuchMethodError on older APIs)
+                    else -> {
+                        overlays.add(pkg)
+                    }
                 }
             }
-            handler.postDelayed(this, pollInterval)
+        }
+
+        return WindowSnapshot(visibleApps, activeApp, overlays)
+    }
+
+    private fun checkVisibleWindowsNow() {
+        val snapshot = inspectWindows()
+        val lockedApps = prefManager.getLockedApps()
+
+        if (snapshot.visibleAppPackages.isEmpty()) {
+            val rootPkg = try {
+                rootInActiveWindow?.packageName?.toString()
+            } catch (_: Exception) {
+                null
+            } ?: return
+
+            if (rootPkg in launcherPackages && overlayController.isShowing) {
+                overlayController.dismiss(immediate = true)
+            }
+            handleForegroundChange(
+                packageName = rootPkg,
+                className = null,
+                isOverlayWindow = false,
+                underlyingAppStillVisible = false,
+                visibleAppPackages = emptySet()
+            )
+            return
+        }
+
+        // If user left the locked app (Home/Recents/another app), dismiss our overlay immediately.
+        if (overlayController.isShowing) {
+            val lockedPkg = overlayController.currentLockedPackage
+            if (lockedPkg != null && lockedPkg !in snapshot.visibleAppPackages) {
+                overlayController.dismiss(immediate = true)
+            }
+        }
+
+        // Keep only unlocked apps that remain visible on screen (Split Screen / Pop-up View safe).
+        UnlockTracker.retainOnlyUnlocked(snapshot.visibleAppPackages)
+
+        // Lock any visible locked app that hasn't been unlocked for this session.
+        for (pkg in snapshot.visibleAppPackages) {
+            if (pkg in lockedApps && !UnlockTracker.isUnlocked(pkg)) {
+                val otherVisible = snapshot.visibleAppPackages.any { it != pkg }
+                val knownClass = if (pkg == lastWindowStatePackage) lastWindowStateClassName else null
+                val classification = PackageClassifier.classify(
+                    packageName = pkg,
+                    className = knownClass,
+                    selfPackageName = packageName,
+                    launcherPackages = launcherPackages,
+                    lockedApps = lockedApps,
+                    isOverlayWindow = false,
+                    underlyingAppStillVisible = otherVisible
+                )
+                if (classification == PackageClassifier.Classification.REGULAR_APP) {
+                    UnlockTracker.currentForegroundPackage = snapshot.activeAppPackage ?: pkg
+                    showLockForPackage(pkg)
+                    return
+                }
+            }
+        }
+
+        val active = snapshot.activeAppPackage ?: snapshot.visibleAppPackages.firstOrNull() ?: return
+        if (active in launcherPackages) {
+            UnlockTracker.currentForegroundPackage?.let { UnlockTracker.lock(it) }
+            UnlockTracker.currentForegroundPackage = active
+        } else {
+            val classification = PackageClassifier.classify(
+                packageName = active,
+                className = null,
+                selfPackageName = packageName,
+                launcherPackages = launcherPackages,
+                lockedApps = lockedApps,
+                isOverlayWindow = false,
+                underlyingAppStillVisible = false
+            )
+            if (classification == PackageClassifier.Classification.REGULAR_APP) {
+                UnlockTracker.currentForegroundPackage = active
+            }
+        }
+    }
+
+    // ── UsageStats off-main-thread polling fallback ───────────────────────
+
+    private fun startPolling() {
+        pollingJob?.cancel()
+        lastProcessedUsageEventTs = System.currentTimeMillis()
+        pollingJob = serviceScope.launch(Dispatchers.Default) {
+            val usm = getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager ?: return@launch
+            val reusableEvent = UsageEvents.Event()
+
+            while (isActive) {
+                delay(USAGE_POLL_INTERVAL_MS)
+                if (!UnlockTracker.isScreenOn) continue
+                if (prefManager.getLockedApps().isEmpty()) continue
+                if (overlayController.isShowing) continue
+
+                val now = System.currentTimeMillis()
+                val queryStart = maxOf(lastProcessedUsageEventTs, now - 3000L)
+                if (queryStart >= now) continue
+
+                var topPkg: String? = null
+                var topClass: String? = null
+                var latestTs = lastProcessedUsageEventTs
+
+                try {
+                    val events = usm.queryEvents(queryStart, now)
+                    while (events != null && events.hasNextEvent()) {
+                        events.getNextEvent(reusableEvent)
+                        if (reusableEvent.eventType == 1 && reusableEvent.timeStamp > latestTs) {
+                            latestTs = reusableEvent.timeStamp
+                            topPkg = reusableEvent.packageName
+                            topClass = reusableEvent.className
+                        }
+                    }
+                } catch (_: Throwable) {
+                    continue
+                }
+
+                lastProcessedUsageEventTs = latestTs
+                val pkg = topPkg ?: continue
+
+                if (SystemClock.elapsedRealtime() - lastAccessibilityEventAtMs < EVENT_SUPPRESS_POLL_WINDOW_MS) {
+                    continue
+                }
+
+                withContext(Dispatchers.Main.immediate) {
+                    val snapshot = inspectWindows()
+                    val isOverlayWindow = pkg in snapshot.overlayPackages
+                    val underlyingVisible = UnlockTracker.currentForegroundPackage?.let {
+                        it in snapshot.visibleAppPackages
+                    } ?: false
+                    handleForegroundChange(
+                        packageName = pkg,
+                        className = topClass,
+                        isOverlayWindow = isOverlayWindow,
+                        underlyingAppStillVisible = underlyingVisible,
+                        visibleAppPackages = snapshot.visibleAppPackages
+                    )
+                }
+            }
         }
     }
 
     // ── Shared foreground-change logic ────────────────────────────────────
 
-    private fun handleForegroundChange(packageName: String) {
-        // Skip our own app
-        if (packageName == this.packageName) return
+    private fun handleForegroundChange(
+        packageName: String,
+        className: String?,
+        isOverlayWindow: Boolean,
+        underlyingAppStillVisible: Boolean,
+        visibleAppPackages: Set<String>
+    ) {
+        val lockedApps = prefManager.getLockedApps()
+        val classification = PackageClassifier.classify(
+            packageName = packageName,
+            className = className,
+            selfPackageName = this.packageName,
+            launcherPackages = launcherPackages,
+            lockedApps = lockedApps,
+            isOverlayWindow = isOverlayWindow,
+            underlyingAppStillVisible = underlyingAppStillVisible
+        )
 
-        // Launcher → lock previous app, reset tracking
-        if (packageName in launcherPackages) {
-            UnlockTracker.currentForegroundPackage?.let { UnlockTracker.lock(it) }
-            UnlockTracker.currentForegroundPackage = packageName // Track launcher to prevent usage stats race condition
-            return
-        }
+        when (classification) {
+            PackageClassifier.Classification.SELF -> return
+            PackageClassifier.Classification.LAUNCHER -> {
+                overlayController.dismiss(immediate = true)
+                UnlockTracker.currentForegroundPackage?.let { UnlockTracker.lock(it) }
+                UnlockTracker.currentForegroundPackage = packageName
+                return
+            }
+            PackageClassifier.Classification.ALWAYS_IGNORE_SYSTEM,
+            PackageClassifier.Classification.TRANSIENT_OVERLAY -> return
+            PackageClassifier.Classification.REGULAR_APP -> {
+                if (visibleAppPackages.isNotEmpty()) {
+                    UnlockTracker.retainOnlyUnlocked(visibleAppPackages)
+                } else if (packageName != UnlockTracker.currentForegroundPackage) {
+                    UnlockTracker.currentForegroundPackage?.let { UnlockTracker.lock(it) }
+                }
 
-        // System UI / keyboards / overlays → ignore entirely
-        if (isSystemPackage(packageName)) return
+                UnlockTracker.currentForegroundPackage = packageName
 
-        // Transparent overlay (screenshot, Gemini, Circle-to-Search, etc.) →
-        // the user is still inside the previous app, so skip without locking.
-        if (isOverlayPackage(packageName)) return
-
-        // Same app still in foreground
-        if (packageName == UnlockTracker.currentForegroundPackage) return
-
-        // New app → lock previous, track new
-        UnlockTracker.currentForegroundPackage?.let { prev -> UnlockTracker.lock(prev) }
-        UnlockTracker.currentForegroundPackage = packageName
-
-        // Check if this app needs locking
-        if (prefManager.isAppLocked(packageName) && !UnlockTracker.isUnlocked(packageName)) {
-            launchLockScreen(packageName)
+                if (packageName in lockedApps && !UnlockTracker.isUnlocked(packageName)) {
+                    showLockForPackage(packageName)
+                } else if (overlayController.isShowing && overlayController.currentLockedPackage != packageName) {
+                    overlayController.dismiss(immediate = true)
+                }
+            }
         }
     }
 
-    private fun launchLockScreen(packageName: String) {
+    private fun showLockForPackage(packageName: String) {
+        if (overlayController.show(packageName)) return
+
+        // Fallback if SYSTEM_ALERT_WINDOW isn't granted or WindowManager attachment failed.
         val intent = Intent(this, LockScreenActivity::class.java).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                    Intent.FLAG_ACTIVITY_NO_ANIMATION
+            )
             putExtra(LockScreenActivity.EXTRA_PACKAGE_NAME, packageName)
         }
-        startActivity(intent)
+        try {
+            startActivity(intent)
+        } catch (_: Exception) {
+        }
     }
 }

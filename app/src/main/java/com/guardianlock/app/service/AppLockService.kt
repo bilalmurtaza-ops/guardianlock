@@ -19,12 +19,6 @@ import com.guardianlock.app.ui.PinSetupActivity
 
 class AppLockService : Service() {
 
-    // This service's sole job is:
-    //   1. Hold a foreground notification so the process stays alive.
-    //   2. Listen for screen-off to re-lock all apps immediately.
-    // All app-switching detection is handled by LockAccessibilityService
-    // via event callbacks — no polling needed.
-
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
@@ -32,7 +26,8 @@ class AppLockService : Service() {
                     UnlockTracker.isScreenOn = false
                     UnlockTracker.lockAll()
                 }
-                Intent.ACTION_SCREEN_ON -> UnlockTracker.isScreenOn = true
+                Intent.ACTION_SCREEN_ON,
+                Intent.ACTION_USER_PRESENT -> UnlockTracker.isScreenOn = true
             }
         }
     }
@@ -42,6 +37,7 @@ class AppLockService : Service() {
         val filter = IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_OFF)
             addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_USER_PRESENT)
         }
         ContextCompat.registerReceiver(this, screenReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
     }
@@ -68,7 +64,9 @@ class AppLockService : Service() {
     private fun createNotification(): Notification {
         val intent = Intent(this, PinSetupActivity::class.java)
         val pendingIntent = PendingIntent.getActivity(
-            this, 0, intent,
+            this,
+            0,
+            intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 

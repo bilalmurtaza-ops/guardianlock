@@ -143,6 +143,36 @@
                     android:text="GRANT" />
             </LinearLayout>
 
+            <!-- Sideloaded Restricted Settings hint (Android 13-17 / One UI) -->
+            <LinearLayout
+                android:id="@+id/restrictedSettingsBanner"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:background="@drawable/bg_error_orange"
+                android:clickable="true"
+                android:focusable="true"
+                android:orientation="vertical"
+                android:padding="14dp"
+                android:visibility="gone">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:fontFamily="sans-serif-medium"
+                    android:text="Accessibility greyed out on Samsung / Android 13+?"
+                    android:textColor="@color/accent_orange"
+                    android:textSize="13sp" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:text="Tap here to open App Info, tap the top-right ⋮ menu, and select &quot;Allow restricted settings&quot;."
+                    android:textColor="@color/text_secondary"
+                    android:textSize="11sp" />
+            </LinearLayout>
+
         </LinearLayout>
 
     </LinearLayout>

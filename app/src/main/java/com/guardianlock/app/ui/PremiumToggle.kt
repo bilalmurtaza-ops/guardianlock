@@ -6,6 +6,7 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.RadialGradient
 import android.graphics.Shader
+import android.os.Build
 import android.util.AttributeSet
 import android.view.MotionEvent
 import android.view.VelocityTracker
@@ -17,20 +18,7 @@ import androidx.dynamicanimation.animation.SpringForce
 import kotlin.math.abs
 
 /**
- * Bespoke "liquid" toggle switch — replaces the old fixed-duration
- * tween-based switch with one driven entirely by spring physics.
- *
- * Three things set this apart from a stock Switch:
- *  - Squash & stretch: the thumb morphs into a soft pill in the direction
- *    of travel, proportional to the spring's *live velocity* at that exact
- *    frame — a real liquid-droplet effect, not a canned animation curve.
- *  - Liquid fill wipe: the track's ON color isn't a hard swap, it's wiped
- *    in behind the thumb as it travels, like the thumb is pushing color
- *    across the track.
- *  - Full drag support: press and drag the thumb like a real switch —
- *    release past the midpoint, or flick it, to commit; drag back to
- *    cancel. Whatever the finger was doing, the settle spring picks up
- *    from exactly that position and velocity, so motion never jumps.
+ * Bespoke "liquid" toggle switch driven by spring physics.
  */
 class PremiumToggle(context: Context, attrs: AttributeSet? = null) : View(context, attrs) {
 
@@ -40,7 +28,6 @@ class PremiumToggle(context: Context, attrs: AttributeSet? = null) : View(contex
         get() = _isChecked
         set(value) = setChecked(value, animate = isAttachedToWindow)
 
-    /** Programmatic set — RecyclerView bind (animate = false) or a row-tap proxy. */
     fun setChecked(checked: Boolean, animate: Boolean) {
         if (_isChecked == checked) return
         _isChecked = checked
@@ -59,27 +46,23 @@ class PremiumToggle(context: Context, attrs: AttributeSet? = null) : View(contex
 
     private fun dp(v: Float) = v * resources.displayMetrics.density
 
-    // ── Dimensions — deliberately larger and a snugger thumb-to-track fit
-    // than a stock switch, closer to a hand-tuned premium component. ──
     private val trackHeight = dp(36f)
     private val trackWidth = dp(64f)
     private val thumbRadius = dp(16f)
     private val statusDotRadius = dp(5f)
     private val thumbTravel get() = trackWidth - thumbRadius * 2f - 4f
 
-    // ── Live motion state ──
-    private var thumbPosition = 0f   // 0 = OFF … 1 = ON, driven by positionSpring
-    private var thumbVelocity = 0f   // px/sec, sampled live off the spring each frame
+    private var thumbPosition = 0f
+    private var thumbVelocity = 0f
     private var pressScale = 1f
-    private var glowOpacity = 0f     // one-shot "commit" bloom flash
+    private var glowOpacity = 0f
 
     init {
-        // setShadowLayer only reliably renders through the software pipeline
-        // pre-API 28; this view is tiny so the software-render cost is negligible.
-        setLayerType(LAYER_TYPE_SOFTWARE, null)
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+            setLayerType(LAYER_TYPE_SOFTWARE, null)
+        }
     }
 
-    // ── Springs ──
     private val thumbPositionProperty = object : FloatPropertyCompat<PremiumToggle>("thumbPosition") {
         override fun getValue(obj: PremiumToggle) = obj.thumbPosition
         override fun setValue(obj: PremiumToggle, value: Float) {
@@ -99,7 +82,7 @@ class PremiumToggle(context: Context, attrs: AttributeSet? = null) : View(contex
     private val positionSpring = SpringAnimation(this, thumbPositionProperty).apply {
         spring = SpringForce(0f).apply {
             stiffness = 380f
-            dampingRatio = 0.62f // slightly underdamped: one soft overshoot, never floppy
+            dampingRatio = 0.62f
         }
         addUpdateListener { _, _, velocity -> thumbVelocity = velocity }
         addEndListener { _, canceled, _, _ -> if (!canceled) thumbVelocity = 0f }
@@ -133,7 +116,15 @@ class PremiumToggle(context: Context, attrs: AttributeSet? = null) : View(contex
         }
     }
 
-    // ── Touch: tap to flip, drag the thumb like a real switch, or flick it ──
+    override fun onDetachedFromWindow() {
+        positionSpring.cancel()
+        pressSpring.cancel()
+        glowAnimator?.cancel()
+        glowAnimator = null
+        recycleTracker()
+        super.onDetachedFromWindow()
+    }
+
     private var velocityTracker: VelocityTracker? = null
     private var isDragging = false
     private var downX = 0f
@@ -157,7 +148,10 @@ class PremiumToggle(context: Context, attrs: AttributeSet? = null) : View(contex
             }
             MotionEvent.ACTION_MOVE -> {
                 val dx = event.x - downX
-                if (!isDragging && abs(dx) > touchSlop) isDragging = true
+                if (!isDragging && abs(dx) > touchSlop) {
+                    isDragging = true
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                }
                 if (isDragging && thumbTravel > 0f) {
                     thumbPosition = (startPosition + dx / thumbTravel).coerceIn(0f, 1f)
                     thumbVelocity = 0f
@@ -165,6 +159,7 @@ class PremiumToggle(context: Context, attrs: AttributeSet? = null) : View(contex
                 }
             }
             MotionEvent.ACTION_UP -> {
+                parent?.requestDisallowInterceptTouchEvent(false)
                 releasePress()
                 tracker.computeCurrentVelocity(1000)
                 val target = when {
@@ -177,8 +172,9 @@ class PremiumToggle(context: Context, attrs: AttributeSet? = null) : View(contex
                 recycleTracker()
             }
             MotionEvent.ACTION_CANCEL -> {
+                parent?.requestDisallowInterceptTouchEvent(false)
                 releasePress()
-                springToState(_isChecked) // finger let go mid-drag → spring back, no commit
+                springToState(_isChecked)
                 recycleTracker()
             }
         }
@@ -208,7 +204,6 @@ class PremiumToggle(context: Context, attrs: AttributeSet? = null) : View(contex
         if (changed) onCheckedChangeListener?.invoke(target)
     }
 
-    // ── Paint ──
     private val trackPaintOff = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF2C2C2E.toInt() }
     private val trackPaintOn = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFF0F0F0.toInt() }
     private val trackStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -226,9 +221,6 @@ class PremiumToggle(context: Context, attrs: AttributeSet? = null) : View(contex
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        // Glass-bead specular highlight — a small radial falloff drawn near
-        // the thumb's top-left each frame, giving it a glossy, dimensional look
-        // instead of a flat painted circle.
         glossPaint.shader = RadialGradient(
             0f, 0f, thumbRadius * 0.85f,
             intArrayOf(0x59FFFFFF, 0x00FFFFFF),
@@ -238,7 +230,6 @@ class PremiumToggle(context: Context, attrs: AttributeSet? = null) : View(contex
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        // Generous padding so glow, shadow and squash/stretch overflow never clip.
         val width = (trackWidth + dp(28f)).toInt()
         val height = (trackHeight + dp(28f)).toInt()
         setMeasuredDimension(width, height)
@@ -259,19 +250,16 @@ class PremiumToggle(context: Context, attrs: AttributeSet? = null) : View(contex
         val thumbCenterX = trackLeft + thumbRadius + 2f + thumbTravel * thumbPosition
         val thumbCenterY = centerY
 
-        // ── Ambient halo — intensity tied directly to how "ON" the track is ──
         if (posClamped > 0.01f) {
             glowPaint.color = 0xFFFFFFFF.toInt()
             glowPaint.alpha = (posClamped * 26).toInt()
             canvas.drawCircle(centerX, centerY, trackWidth / 2f + dp(10f), glowPaint)
         }
-        // Commit "bloom" flash, layered on top, fired once per completed toggle
         if (glowOpacity > 0.01f) {
             glowPaint.alpha = (glowOpacity * 70).toInt()
             canvas.drawCircle(thumbCenterX, thumbCenterY, trackHeight / 2f + dp(14f), glowPaint)
         }
 
-        // ── Track: base OFF fill, then ON color wiped in as the thumb travels ──
         canvas.drawRoundRect(trackLeft, trackTop, trackRight, trackBottom, trackCorner, trackCorner, trackPaintOff)
         val revealRight = (trackLeft + trackWidth * thumbPosition).coerceIn(trackLeft, trackRight)
         if (revealRight > trackLeft) {
@@ -282,7 +270,6 @@ class PremiumToggle(context: Context, attrs: AttributeSet? = null) : View(contex
         }
         canvas.drawRoundRect(trackLeft, trackTop, trackRight, trackBottom, trackCorner, trackCorner, trackStrokePaint)
 
-        // ── Thumb: squash & stretch derived from the spring's live velocity ──
         val pixelVelocity = thumbVelocity * thumbTravel
         val stretch = (abs(pixelVelocity) * 0.045f).coerceIn(0f, dp(10f))
         val stretchRight = if (pixelVelocity > 0f) stretch else 0f
@@ -301,13 +288,11 @@ class PremiumToggle(context: Context, attrs: AttributeSet? = null) : View(contex
             squashedHalfHeight, squashedHalfHeight, thumbPaint
         )
 
-        // Glossy highlight, offset toward the thumb's top-left like a glass bead
         canvas.save()
         canvas.translate(thumbCenterX - thumbRadius * 0.32f, thumbCenterY - thumbRadius * 0.38f)
         canvas.drawCircle(0f, 0f, thumbRadius * 0.85f, glossPaint)
         canvas.restore()
 
-        // Status dot
         statusDotPaint.color = if (_isChecked) 0xFF0C0C10.toInt() else 0xFF8A8A8E.toInt()
         val dotRadius = statusDotRadius * (0.75f + 0.25f * posClamped)
         canvas.drawCircle(thumbCenterX, thumbCenterY, dotRadius, statusDotPaint)
