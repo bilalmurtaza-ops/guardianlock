@@ -6,3 +6,6 @@
 -keep class com.guardianlock.app.ui.LiquidGlassTabBar { *; }
 -keep class com.guardianlock.app.ui.PremiumToggle { *; }
 -keep class com.guardianlock.app.ui.WelcomeAnimationView { *; }
+
+# Tink (via androidx.security:security-crypto) references compile-only JSR-305 annotations
+-dontwarn javax.annotation.**
