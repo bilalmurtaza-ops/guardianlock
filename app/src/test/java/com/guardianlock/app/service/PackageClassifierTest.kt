@@ -2,6 +2,8 @@ package com.guardianlock.app.service
 
 import com.guardianlock.app.service.PackageClassifier.Classification
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PackageClassifierTest {
@@ -213,5 +215,50 @@ class PackageClassifierTest {
                 lockedApps = emptySet()
             )
         )
+    }
+
+    @Test
+    fun `modern android share sheet, aicore, lens, and google overlay host classes are handled`() {
+        assertEquals(
+            Classification.ALWAYS_IGNORE_SYSTEM,
+            PackageClassifier.classify(
+                packageName = "com.android.intentresolver",
+                selfPackageName = selfPkg,
+                launcherPackages = launchers,
+                lockedApps = emptySet()
+            )
+        )
+
+        for (pkg in listOf("com.google.android.aicore", "com.google.ar.lens", "com.google.android.apps.lens")) {
+            assertEquals(
+                Classification.TRANSIENT_OVERLAY,
+                PackageClassifier.classify(
+                    packageName = pkg,
+                    selfPackageName = selfPkg,
+                    launcherPackages = launchers,
+                    lockedApps = setOf("com.instagram.android")
+                )
+            )
+        }
+
+        val locked = setOf("com.google.android.googlequicksearchbox")
+        assertTrue(
+            PackageClassifier.isTransientOverlayPackage(
+                packageName = "com.google.android.googlequicksearchbox",
+                className = "com.google.android.apps.gsa.velour.dynamichosts.TransparentVelvetDynamicHostActivity",
+                lockedApps = locked
+            )
+        )
+        assertTrue(
+            PackageClassifier.isTransientOverlayPackage(
+                packageName = "com.google.android.googlequicksearchbox",
+                className = "com.google.android.apps.search.omnient.host.activity.OmnientActivity",
+                lockedApps = locked
+            )
+        )
+
+        assertTrue(PackageClassifier.isGenericUiClassName("android.widget.FrameLayout"))
+        assertTrue(PackageClassifier.isGenericUiClassName("android.app.Dialog"))
+        assertFalse(PackageClassifier.isGenericUiClassName("com.google.android.apps.search.omnient.host.activity.OmnientActivity"))
     }
 }
