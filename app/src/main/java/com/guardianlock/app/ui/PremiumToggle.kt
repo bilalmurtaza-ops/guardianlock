@@ -1,10 +1,12 @@
 package com.guardianlock.app.ui
 
-import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.RadialGradient
+import android.graphics.RectF
 import android.graphics.Shader
 import android.os.Build
 import android.util.AttributeSet
@@ -15,10 +17,17 @@ import android.view.ViewConfiguration
 import androidx.dynamicanimation.animation.FloatPropertyCompat
 import androidx.dynamicanimation.animation.SpringAnimation
 import androidx.dynamicanimation.animation.SpringForce
+import com.guardianlock.app.data.PreferenceManager
 import kotlin.math.abs
 
 /**
- * Bespoke "liquid" toggle switch driven by spring physics.
+ * Bespoke precision switch inspired by anodized hardware and ceramic surfaces.
+ *
+ * - Compact 52x30dp pill geometry with zero oversized glow halos or clipped wipes.
+ * - Smooth per-channel color interpolation from recessed obsidian (OFF) to
+ *   anodized emerald-jade (ON), paired with Braun-style `I` / `○` micro-indicators.
+ * - Sculpted satin-graphite-to-ceramic thumb with subtle dome specular lighting,
+ *   soft drop shadow, and velocity-coupled spring physics (handoff on flick).
  */
 class PremiumToggle(context: Context, attrs: AttributeSet? = null) : View(context, attrs) {
 
@@ -32,7 +41,7 @@ class PremiumToggle(context: Context, attrs: AttributeSet? = null) : View(contex
         if (_isChecked == checked) return
         _isChecked = checked
         if (animate) {
-            springToState(checked)
+            springToState(checked, startVelocity = 0f)
         } else {
             positionSpring.cancel()
             thumbPosition = if (checked) 1f else 0f
@@ -46,16 +55,16 @@ class PremiumToggle(context: Context, attrs: AttributeSet? = null) : View(contex
 
     private fun dp(v: Float) = v * resources.displayMetrics.density
 
-    private val trackHeight = dp(36f)
-    private val trackWidth = dp(64f)
-    private val thumbRadius = dp(16f)
-    private val statusDotRadius = dp(5f)
-    private val thumbTravel get() = trackWidth - thumbRadius * 2f - 4f
+    private val trackWidth = dp(52f)
+    private val trackHeight = dp(30f)
+    private val trackInset = dp(3f)
+    private val thumbRadius = (trackHeight - trackInset * 2f) / 2f
+    private val thumbTravel = trackWidth - trackInset * 2f - thumbRadius * 2f
+    private val maxStretch = dp(3.5f)
 
     private var thumbPosition = 0f
     private var thumbVelocity = 0f
     private var pressScale = 1f
-    private var glowOpacity = 0f
 
     init {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
@@ -81,8 +90,8 @@ class PremiumToggle(context: Context, attrs: AttributeSet? = null) : View(contex
 
     private val positionSpring = SpringAnimation(this, thumbPositionProperty).apply {
         spring = SpringForce(0f).apply {
-            stiffness = 380f
-            dampingRatio = 0.62f
+            stiffness = 520f
+            dampingRatio = 0.78f
         }
         addUpdateListener { _, _, velocity -> thumbVelocity = velocity }
         addEndListener { _, canceled, _, _ -> if (!canceled) thumbVelocity = 0f }
@@ -95,32 +104,18 @@ class PremiumToggle(context: Context, attrs: AttributeSet? = null) : View(contex
         }
     }
 
-    private fun springToState(checked: Boolean) {
-        positionSpring.spring.stiffness = 380f
-        positionSpring.spring.dampingRatio = 0.62f
-        positionSpring.animateToFinalPosition(if (checked) 1f else 0f)
-        if (checked) startGlowPulse()
-    }
-
-    private var glowAnimator: ValueAnimator? = null
-
-    private fun startGlowPulse() {
-        glowAnimator?.cancel()
-        glowAnimator = ValueAnimator.ofFloat(1f, 0f).apply {
-            duration = 550
-            addUpdateListener {
-                glowOpacity = it.animatedValue as Float
-                invalidate()
-            }
-            start()
+    private fun springToState(checked: Boolean, startVelocity: Float) {
+        positionSpring.spring.stiffness = 520f
+        positionSpring.spring.dampingRatio = 0.78f
+        if (startVelocity != 0f) {
+            positionSpring.setStartVelocity(startVelocity)
         }
+        positionSpring.animateToFinalPosition(if (checked) 1f else 0f)
     }
 
     override fun onDetachedFromWindow() {
         positionSpring.cancel()
         pressSpring.cancel()
-        glowAnimator?.cancel()
-        glowAnimator = null
         recycleTracker()
         super.onDetachedFromWindow()
     }
@@ -144,7 +139,7 @@ class PremiumToggle(context: Context, attrs: AttributeSet? = null) : View(contex
                 positionSpring.cancel()
                 pressSpring.spring.stiffness = 900f
                 pressSpring.spring.dampingRatio = 1f
-                pressSpring.animateToFinalPosition(0.9f)
+                pressSpring.animateToFinalPosition(0.94f)
             }
             MotionEvent.ACTION_MOVE -> {
                 val dx = event.x - downX
@@ -167,14 +162,19 @@ class PremiumToggle(context: Context, attrs: AttributeSet? = null) : View(contex
                     abs(tracker.xVelocity) > flingVelocity -> tracker.xVelocity > 0f
                     else -> thumbPosition > 0.5f
                 }
-                commit(target)
+                val handoffVelocity = if (isDragging && thumbTravel > 0f) {
+                    (tracker.xVelocity / thumbTravel).coerceIn(-6f, 6f)
+                } else {
+                    0f
+                }
+                commit(target, handoffVelocity)
                 if (!isDragging) performClick()
                 recycleTracker()
             }
             MotionEvent.ACTION_CANCEL -> {
                 parent?.requestDisallowInterceptTouchEvent(false)
                 releasePress()
-                springToState(_isChecked)
+                springToState(_isChecked, startVelocity = 0f)
                 recycleTracker()
             }
         }
@@ -187,8 +187,8 @@ class PremiumToggle(context: Context, attrs: AttributeSet? = null) : View(contex
     }
 
     private fun releasePress() {
-        pressSpring.spring.stiffness = 500f
-        pressSpring.spring.dampingRatio = 0.4f
+        pressSpring.spring.stiffness = 560f
+        pressSpring.spring.dampingRatio = 0.55f
         pressSpring.animateToFinalPosition(1f)
     }
 
@@ -197,105 +197,163 @@ class PremiumToggle(context: Context, attrs: AttributeSet? = null) : View(contex
         velocityTracker = null
     }
 
-    private fun commit(target: Boolean) {
+    private fun commit(target: Boolean, startVelocity: Float) {
         val changed = target != _isChecked
         _isChecked = target
-        springToState(target)
-        if (changed) onCheckedChangeListener?.invoke(target)
+        springToState(target, startVelocity)
+        if (changed) {
+            try {
+                if (PreferenceManager.getInstance(context).isHapticFeedbackEnabled) {
+                    HapticEngine.keyTap(context)
+                }
+            } catch (_: Exception) {
+            }
+            onCheckedChangeListener?.invoke(target)
+        }
     }
 
-    private val trackPaintOff = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF2C2C2E.toInt() }
-    private val trackPaintOn = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFF0F0F0.toInt() }
-    private val trackStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xFF3A3A3C.toInt()
+    // ── Pre-allocated paints, geometries & shaders (zero draw allocations) ──
+    private val trackBasePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val trackDepthPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val trackRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = dp(1.2f)
+        strokeWidth = dp(0.85f)
+    }
+    private val indicatorOnPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        style = Paint.Style.STROKE
+        strokeWidth = dp(1.6f)
+        strokeCap = Paint.Cap.ROUND
+    }
+    private val indicatorOffPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        style = Paint.Style.STROKE
+        strokeWidth = dp(1.25f)
     }
     private val thumbPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xFFFFFFFF.toInt()
-        setShadowLayer(dp(4f), 0f, dp(1.5f), 0x4D000000)
+        style = Paint.Style.FILL
+        setShadowLayer(dp(2.5f), 0f, dp(1.2f), 0x52000000)
     }
-    private val glossPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val statusDotPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val thumbDomePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val thumbRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = dp(0.6f)
+    }
+
+    private val trackRect = RectF()
+    private val thumbRect = RectF()
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        glossPaint.shader = RadialGradient(
-            0f, 0f, thumbRadius * 0.85f,
-            intArrayOf(0x59FFFFFF, 0x00FFFFFF),
+        val top = h / 2f - trackHeight / 2f
+        val bottom = top + trackHeight
+        trackDepthPaint.shader = LinearGradient(
+            0f, top, 0f, bottom,
+            intArrayOf(0x18000000, 0x00000000, 0x18FFFFFF),
+            floatArrayOf(0f, 0.45f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        thumbDomePaint.shader = RadialGradient(
+            0f, 0f, thumbRadius * 0.9f,
+            intArrayOf(0x4DFFFFFF, 0x00FFFFFF),
             floatArrayOf(0f, 1f),
             Shader.TileMode.CLAMP
         )
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        val width = (trackWidth + dp(28f)).toInt()
-        val height = (trackHeight + dp(28f)).toInt()
+        val width = (trackWidth + dp(8f)).toInt()
+        val height = (trackHeight + dp(8f)).toInt()
         setMeasuredDimension(width, height)
     }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
 
-        val centerX = width / 2f
-        val centerY = height / 2f
-        val trackLeft = centerX - trackWidth / 2f
-        val trackTop = centerY - trackHeight / 2f
-        val trackRight = centerX + trackWidth / 2f
-        val trackBottom = centerY + trackHeight / 2f
-        val trackCorner = trackHeight / 2f
-        val posClamped = thumbPosition.coerceIn(0f, 1f)
+        val cx = width / 2f
+        val cy = height / 2f
+        val tL = cx - trackWidth / 2f
+        val tT = cy - trackHeight / 2f
+        val tR = cx + trackWidth / 2f
+        val tB = cy + trackHeight / 2f
+        val tCorner = trackHeight / 2f
+        val pos = thumbPosition.coerceIn(0f, 1f)
 
-        val thumbCenterX = trackLeft + thumbRadius + 2f + thumbTravel * thumbPosition
-        val thumbCenterY = centerY
+        trackRect.set(tL, tT, tR, tB)
 
-        if (posClamped > 0.01f) {
-            glowPaint.color = 0xFFFFFFFF.toInt()
-            glowPaint.alpha = (posClamped * 26).toInt()
-            canvas.drawCircle(centerX, centerY, trackWidth / 2f + dp(10f), glowPaint)
+        // 1. Track fill + subtle recessed lighting + rim
+        trackBasePaint.color = lerpColor(0xFF18181E.toInt(), 0xFF22A06F.toInt(), pos)
+        canvas.drawRoundRect(trackRect, tCorner, tCorner, trackBasePaint)
+        canvas.drawRoundRect(trackRect, tCorner, tCorner, trackDepthPaint)
+
+        trackRimPaint.color = lerpColor(0x22FFFFFF, 0x487CE8BA, pos)
+        canvas.drawRoundRect(trackRect, tCorner, tCorner, trackRimPaint)
+
+        // 2. Braun-inspired `I` / `○` micro-indicators inside the track
+        val onAlpha = (((pos - 0.35f) / 0.65f).coerceIn(0f, 1f) * 205f).toInt()
+        if (onAlpha > 0) {
+            indicatorOnPaint.alpha = onAlpha
+            val ix = tL + dp(11.5f)
+            val halfH = dp(4.25f)
+            canvas.drawLine(ix, cy - halfH, ix, cy + halfH, indicatorOnPaint)
         }
-        if (glowOpacity > 0.01f) {
-            glowPaint.alpha = (glowOpacity * 70).toInt()
-            canvas.drawCircle(thumbCenterX, thumbCenterY, trackHeight / 2f + dp(14f), glowPaint)
+
+        val offAlpha = (((0.65f - pos) / 0.65f).coerceIn(0f, 1f) * 64f).toInt()
+        if (offAlpha > 0) {
+            indicatorOffPaint.alpha = offAlpha
+            val ox = tR - dp(11.5f)
+            canvas.drawCircle(ox, cy, dp(3.3f), indicatorOffPaint)
         }
 
-        canvas.drawRoundRect(trackLeft, trackTop, trackRight, trackBottom, trackCorner, trackCorner, trackPaintOff)
-        val revealRight = (trackLeft + trackWidth * thumbPosition).coerceIn(trackLeft, trackRight)
-        if (revealRight > trackLeft) {
-            canvas.save()
-            canvas.clipRect(trackLeft, trackTop, revealRight, trackBottom)
-            canvas.drawRoundRect(trackLeft, trackTop, trackRight, trackBottom, trackCorner, trackCorner, trackPaintOn)
-            canvas.restore()
-        }
-        canvas.drawRoundRect(trackLeft, trackTop, trackRight, trackBottom, trackCorner, trackCorner, trackStrokePaint)
-
+        // 3. Sculpted ceramic thumb with subtle velocity stretch
+        val thumbCenterX = tL + trackInset + thumbRadius + thumbTravel * thumbPosition
         val pixelVelocity = thumbVelocity * thumbTravel
-        val stretch = (abs(pixelVelocity) * 0.045f).coerceIn(0f, dp(10f))
+        val stretch = (abs(pixelVelocity) * 0.018f).coerceIn(0f, maxStretch)
         val stretchRight = if (pixelVelocity > 0f) stretch else 0f
         val stretchLeft = if (pixelVelocity < 0f) stretch else 0f
-        val squashedHalfHeight = thumbRadius - stretch * 0.3f
+        val halfHeight = thumbRadius - stretch * 0.25f
 
-        val thumbLeft = thumbCenterX - thumbRadius - stretchLeft
-        val thumbRight = thumbCenterX + thumbRadius + stretchRight
-        val thumbTop = thumbCenterY - squashedHalfHeight
-        val thumbBottom = thumbCenterY + squashedHalfHeight
-
-        canvas.save()
-        canvas.scale(pressScale, pressScale, thumbCenterX, thumbCenterY)
-        canvas.drawRoundRect(
-            thumbLeft, thumbTop, thumbRight, thumbBottom,
-            squashedHalfHeight, squashedHalfHeight, thumbPaint
+        thumbRect.set(
+            thumbCenterX - thumbRadius - stretchLeft,
+            cy - halfHeight,
+            thumbCenterX + thumbRadius + stretchRight,
+            cy + halfHeight
         )
 
         canvas.save()
-        canvas.translate(thumbCenterX - thumbRadius * 0.32f, thumbCenterY - thumbRadius * 0.38f)
-        canvas.drawCircle(0f, 0f, thumbRadius * 0.85f, glossPaint)
+        canvas.scale(pressScale, pressScale, thumbCenterX, cy)
+
+        thumbPaint.color = lerpColor(0xFF90909A.toInt(), 0xFFFFFFFF.toInt(), pos)
+        canvas.drawRoundRect(thumbRect, halfHeight, halfHeight, thumbPaint)
+
+        canvas.save()
+        canvas.translate(thumbCenterX, cy - thumbRadius * 0.25f)
+        canvas.drawCircle(0f, 0f, thumbRadius * 0.9f, thumbDomePaint)
         canvas.restore()
 
-        statusDotPaint.color = if (_isChecked) 0xFF0C0C10.toInt() else 0xFF8A8A8E.toInt()
-        val dotRadius = statusDotRadius * (0.75f + 0.25f * posClamped)
-        canvas.drawCircle(thumbCenterX, thumbCenterY, dotRadius, statusDotPaint)
+        thumbRimPaint.color = lerpColor(0x38FFFFFF, 0x66FFFFFF, pos)
+        canvas.drawRoundRect(thumbRect, halfHeight, halfHeight, thumbRimPaint)
+
         canvas.restore()
+    }
+
+    private fun lerpColor(startColor: Int, endColor: Int, fraction: Float): Int {
+        val t = fraction.coerceIn(0f, 1f)
+        val aA = Color.alpha(startColor)
+        val rA = Color.red(startColor)
+        val gA = Color.green(startColor)
+        val bA = Color.blue(startColor)
+
+        val aB = Color.alpha(endColor)
+        val rB = Color.red(endColor)
+        val gB = Color.green(endColor)
+        val bB = Color.blue(endColor)
+
+        return Color.argb(
+            (aA + (aB - aA) * t).toInt(),
+            (rA + (rB - rA) * t).toInt(),
+            (gA + (gB - gA) * t).toInt(),
+            (bA + (bB - bA) * t).toInt()
+        )
     }
 }

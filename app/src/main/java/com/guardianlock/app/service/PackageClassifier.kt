@@ -14,10 +14,10 @@ object PackageClassifier {
         /** GuardianLock itself — never self-triggers the app lock overlay. */
         SELF,
 
-        /** Home screen / launcher — locks any previously active app and resets tracking. */
+        /** Home screen / launcher — locks any previously active app after grace period. */
         LAUNCHER,
 
-        /** Core system UI, keyboards, permission sheets, and in-call overlays — always ignore. */
+        /** Core system UI, keyboards, permission/share sheets, and in-call overlays — always ignore. */
         ALWAYS_IGNORE_SYSTEM,
 
         /**
@@ -33,6 +33,9 @@ object PackageClassifier {
 
     private val alwaysIgnoreSystemPrefixes = listOf(
         "com.android.systemui",
+        "com.android.intentresolver",
+        "com.google.android.ext.services",
+        "com.android.ext.services",
         "com.samsung.android.honeyboard",
         "com.samsung.android.inputmethod",
         "com.google.android.inputmethod",
@@ -56,23 +59,41 @@ object PackageClassifier {
         "com.google.android.as.oss",                 // Private Compute Services
         "com.google.android.musicsearch",            // Song / Hum to Search
         "com.google.android.soundsearch",            // Sound Search
-        "com.google.android.apps.searchlite"         // Google Go / Search Lite
+        "com.google.android.apps.searchlite",        // Google Go / Search Lite
+        "com.google.android.aicore",                 // Android AICore (Circle to Search / Gemini Nano)
+        "com.google.ar.lens",                        // Google Lens
+        "com.google.android.apps.lens",              // Google Lens standalone
+        "com.google.android.tts"                     // Speech/voice interaction services
     )
 
     private val googleOverlayClassHints = listOf(
         "omni",
+        "omnient",
         "circletosearch",
         "vissearch",
         "soundsearch",
         "songsearch",
         "musicsearch",
+        "music",
+        "song",
+        "sound",
         "hum",
         "voiceinteraction",
         "assistant",
         "searchoverlay",
         "lens",
         "recognition",
-        "overlay"
+        "overlay",
+        "opa",
+        "robin",
+        "nga",
+        "transparentvelvet",
+        "velour",
+        "translate",
+        "assist",
+        "capture",
+        "bottomsheet",
+        "dialog"
     )
 
     private val transientOverlayPrefixes = listOf(
@@ -89,6 +110,11 @@ object PackageClassifier {
         "com.samsung.android.app.aodservice",
         "com.samsung.android.bixby.agent",
         "com.samsung.android.visionintelligence",
+        "com.samsung.android.intellivoiceservice",
+        "com.samsung.android.scs",
+        "com.samsung.android.app.interpreter",
+        "com.samsung.android.app.sharelive",
+        "com.samsung.android.mdx.quickboard",
         "com.google.android.packageinstaller",
         "com.samsung.android.packageinstaller"
     )
@@ -127,6 +153,20 @@ object PackageClassifier {
         return Classification.REGULAR_APP
     }
 
+    fun isTransientOverlayPackage(
+        packageName: String,
+        className: String?,
+        lockedApps: Set<String>,
+        isOverlayWindow: Boolean = false,
+        underlyingAppStillVisible: Boolean = false
+    ): Boolean {
+        if (matchesAnyPrefix(packageName, googleOverlayPrefixes)) {
+            if (packageName !in lockedApps) return true
+            return isGoogleOverlayContext(className, isOverlayWindow, underlyingAppStillVisible)
+        }
+        return matchesAnyPrefix(packageName, transientOverlayPrefixes) && packageName !in lockedApps
+    }
+
     fun isAlwaysIgnoredSystemOrTransient(
         packageName: String,
         lockedApps: Set<String>
@@ -135,6 +175,14 @@ object PackageClassifier {
         if (matchesAnyPrefix(packageName, googleOverlayPrefixes) && packageName !in lockedApps) return true
         if (matchesAnyPrefix(packageName, transientOverlayPrefixes) && packageName !in lockedApps) return true
         return false
+    }
+
+    fun isGenericUiClassName(className: String?): Boolean {
+        if (className.isNullOrBlank()) return true
+        return className.startsWith("android.widget.") ||
+            className.startsWith("android.view.") ||
+            className.startsWith("android.app.Dialog") ||
+            className.startsWith("androidx.")
     }
 
     private fun isGoogleOverlayContext(
