@@ -15,17 +15,19 @@
     <application
         android:name=".GuardianLockApp"
         android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:enableOnBackInvokedCallback="true"
+        android:fullBackupContent="@xml/backup_rules"
         android:icon="@mipmap/ic_launcher"
-        android:roundIcon="@mipmap/ic_launcher_round"
         android:label="@string/app_name"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@style/Theme.GuardianLock">
 
         <!-- Launcher / PIN entry -->
         <activity
             android:name=".ui.PinSetupActivity"
-            android:exported="true"
-            android:screenOrientation="portrait">
+            android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -35,23 +37,23 @@
         <!-- Main app list -->
         <activity
             android:name=".ui.MainActivity"
-            android:exported="false"
-            android:screenOrientation="portrait" />
+            android:exported="false" />
 
-        <!-- Lock overlay -->
+        <!-- Lock overlay fallback -->
         <activity
             android:name=".ui.LockScreenActivity"
-            android:exported="false"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
             android:excludeFromRecents="true"
+            android:exported="false"
             android:launchMode="singleTask"
-            android:screenOrientation="portrait"
-            android:taskAffinity="" />
+            android:taskAffinity=""
+            android:theme="@style/Theme.GuardianLock.LockScreen" />
 
         <!-- Foreground monitoring service -->
         <service
             android:name=".service.AppLockService"
-            android:foregroundServiceType="specialUse"
-            android:exported="false">
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="App lock monitoring service that detects foreground applications" />

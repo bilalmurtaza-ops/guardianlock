@@ -6,6 +6,7 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RadialGradient
@@ -23,60 +24,38 @@ import kotlin.math.floor
 import kotlin.math.sin
 
 /**
- * iOS 26–inspired Liquid Glass navigation bar.
- *
- * A pill-shaped outer track contains a sliding, brighter glass indicator.
- * The indicator features:
- *   • Semi-transparent frosted fill
- *   • Top-edge specular highlight (overhead light simulation)
- *   • Radial caustic blob with parallax offset
- *   • Periodic shimmer sweep
- *   • Liquid stretch when moving between tabs
- *
- * Supports both click-to-select and horizontal drag (exposed via callbacks
- * so the hosting Activity can forward drags to ViewPager2.fakeDrag).
+ * iOS 26-inspired Liquid Glass navigation bar with pre-allocated shaders
+ * and zero per-frame allocations inside [onDraw].
  */
 class LiquidGlassTabBar @JvmOverloads constructor(
     context: Context,
     attrs: AttributeSet? = null
 ) : View(context, attrs) {
 
-    // ── Tabs ─────────────────────────────────────────────────────────────
-
     private val tabs = listOf("Apps", "Perms", "Auth")
 
-    /** Continuous indicator position: 0 f = first tab … (tabs.size-1) = last. */
     var indicatorPosition: Float = 0f
         set(value) {
             field = value.coerceIn(0f, (tabs.size - 1).toFloat())
             invalidate()
         }
 
-    // ── Public callbacks ─────────────────────────────────────────────────
-
     var onTabSelected: ((Int) -> Unit)? = null
     var onDragStart: (() -> Unit)? = null
     var onDragBy: ((Float) -> Unit)? = null
     var onDragEnd: (() -> Unit)? = null
 
-    /** Width (px) of one tab slot inside the bar – used by the host to scale fake-drag. */
     val tabSlotWidth: Float
         get() {
             val pad = dp(4f)
             return (width - pad * 2) / tabs.size
         }
 
-    // ── Touch ────────────────────────────────────────────────────────────
-
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
     private var touchStartX = 0f
     private var lastTouchX = 0f
     private var isDragging = false
 
-    // ── Shimmer animation ────────────────────────────────────────────────
-
-    // shimmerPhase: 0 = band fully off left edge, 1 = band fully off right edge.
-    // Constant-velocity linear sweep so the loop restart is physically invisible.
     private var shimmerPhase = 0f
     private val shimmerAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
         duration = 3200
@@ -89,9 +68,6 @@ class LiquidGlassTabBar @JvmOverloads constructor(
         }
     }
 
-    // ── Paints ───────────────────────────────────────────────────────────
-
-    // Outer bar
     private val barFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.argb(14, 255, 255, 255)
         style = Paint.Style.FILL
@@ -102,7 +78,6 @@ class LiquidGlassTabBar @JvmOverloads constructor(
         strokeWidth = dp(0.75f)
     }
 
-    // Indicator base
     private val indFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.argb(30, 255, 255, 255)
         style = Paint.Style.FILL
@@ -113,28 +88,29 @@ class LiquidGlassTabBar @JvmOverloads constructor(
         strokeWidth = dp(0.75f)
     }
 
-    // Gradient / specular / shimmer (shaders assigned per-frame)
     private val gradPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val specPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val shimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val edgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
 
-    // Text
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textSize = sp(14f)
         typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         textAlign = Paint.Align.CENTER
     }
 
-    // ── Reusable geometry ────────────────────────────────────────────────
-
     private val barRect = RectF()
     private val indRect = RectF()
     private val barPath = Path()
     private val indPath = Path()
+    private val shaderMatrix = Matrix()
 
-    // ── Helpers ──────────────────────────────────────────────────────────
+    private var edgeShader: LinearGradient? = null
+    private var specShader: RadialGradient? = null
+    private var shimShader: LinearGradient? = null
+    private var baseTabWidth = 1f
+    private var shimmerBandWidth = dp(56f)
 
     private fun dp(v: Float) = v * resources.displayMetrics.density
     private fun sp(v: Float) = v * resources.displayMetrics.scaledDensity
@@ -143,11 +119,9 @@ class LiquidGlassTabBar @JvmOverloads constructor(
         -(fm.ascent + fm.descent) / 2f
     }
 
-    // ── Lifecycle ────────────────────────────────────────────────────────
-
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        shimmerAnimator.start()
+        updateShimmerState()
     }
 
     override fun onDetachedFromWindow() {
@@ -155,27 +129,106 @@ class LiquidGlassTabBar @JvmOverloads constructor(
         super.onDetachedFromWindow()
     }
 
-    // ── Drawing ──────────────────────────────────────────────────────────
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        updateShimmerState(visibility == VISIBLE)
+    }
+
+    private fun updateShimmerState(visible: Boolean = windowVisibility == VISIBLE) {
+        if (visible && isAttachedToWindow && ValueAnimator.areAnimatorsEnabled()) {
+            if (!shimmerAnimator.isStarted) shimmerAnimator.start()
+        } else {
+            shimmerAnimator.cancel()
+        }
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if (w <= 0 || h <= 0) return
+
+        val pad = dp(4f)
+        val iT = pad
+        val iB = h - pad
+        baseTabWidth = ((w - pad * 2f) / tabs.size).coerceAtLeast(1f)
+        shimmerBandWidth = dp(56f)
+
+        gradPaint.shader = LinearGradient(
+            0f, iT, 0f, iB,
+            intArrayOf(
+                Color.argb(48, 255, 255, 255),
+                Color.argb(10, 255, 255, 255),
+                Color.argb(0, 0, 0, 0)
+            ),
+            floatArrayOf(0f, 0.35f, 1f),
+            Shader.TileMode.CLAMP
+        )
+
+        edgeShader = LinearGradient(
+            0f, 0f, baseTabWidth * 0.7f, 0f,
+            intArrayOf(
+                Color.argb(0, 255, 255, 255),
+                Color.argb(55, 255, 255, 255),
+                Color.argb(0, 255, 255, 255)
+            ),
+            null,
+            Shader.TileMode.CLAMP
+        )
+        edgePaint.shader = edgeShader
+
+        specShader = RadialGradient(
+            0f, 0f, (baseTabWidth * 0.32f).coerceAtLeast(1f),
+            intArrayOf(
+                Color.argb(50, 255, 255, 255),
+                Color.argb(16, 255, 255, 255),
+                Color.argb(0, 255, 255, 255)
+            ),
+            floatArrayOf(0f, 0.45f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        specPaint.shader = specShader
+
+        shimShader = LinearGradient(
+            -shimmerBandWidth, 0f, shimmerBandWidth, iB - iT,
+            intArrayOf(
+                Color.argb(0, 255, 255, 255),
+                Color.argb(6, 255, 255, 255),
+                Color.argb(20, 255, 255, 255),
+                Color.argb(6, 255, 255, 255),
+                Color.argb(0, 255, 255, 255)
+            ),
+            floatArrayOf(0f, 0.25f, 0.5f, 0.75f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        shimPaint.shader = shimShader
+
+        shadowPaint.shader = LinearGradient(
+            0f, iB - dp(10f), 0f, iB,
+            intArrayOf(Color.argb(0, 0, 0, 0), Color.argb(14, 0, 0, 0)),
+            null,
+            Shader.TileMode.CLAMP
+        )
+    }
 
     override fun onDraw(canvas: Canvas) {
         val w = width.toFloat()
         val h = height.toFloat()
+        if (w <= 0f || h <= 0f) return
+
         val pad = dp(4f)
         val barR = h / 2f
 
-        // ─ 1  Outer bar ──────────────────────────────────────────────────
+        // 1. Outer bar
         barRect.set(0f, 0f, w, h)
         barPath.reset()
         barPath.addRoundRect(barRect, barR, barR, Path.Direction.CW)
         canvas.drawPath(barPath, barFillPaint)
         canvas.drawPath(barPath, barBorderPaint)
 
-        // ─ 2  Indicator bounds ───────────────────────────────────────────
+        // 2. Indicator bounds
         val tabW = (w - pad * 2) / tabs.size
         val baseL = pad + indicatorPosition * tabW
         val baseR = baseL + tabW
 
-        // Liquid stretch: expand when between tabs
         val frac = indicatorPosition - floor(indicatorPosition)
         val stretch = sin(frac * PI.toFloat()) * dp(4f)
         val iL = baseL - stretch
@@ -188,95 +241,46 @@ class LiquidGlassTabBar @JvmOverloads constructor(
         indPath.reset()
         indPath.addRoundRect(indRect, iRad, iRad, Path.Direction.CW)
 
-        // ─ 3  Draw indicator layers (clipped) ────────────────────────────
+        // 3. Draw indicator layers (clipped)
         canvas.save()
         canvas.clipPath(indPath)
 
-        // 3a  Base fill
         canvas.drawRect(indRect, indFillPaint)
-
-        // 3b  Top-down gradient (overhead light)
-        gradPaint.shader = LinearGradient(
-            0f, iT, 0f, iB,
-            intArrayOf(
-                Color.argb(48, 255, 255, 255),
-                Color.argb(10, 255, 255, 255),
-                Color.argb(0, 0, 0, 0)
-            ),
-            floatArrayOf(0f, 0.35f, 1f),
-            Shader.TileMode.CLAMP
-        )
         canvas.drawRect(indRect, gradPaint)
 
-        // 3c  Top edge specular line (glass catching overhead light)
         val edgeW = indRect.width()
-        edgePaint.shader = LinearGradient(
-            iL + edgeW * 0.15f, iT,
-            iL + edgeW * 0.85f, iT,
-            intArrayOf(
-                Color.argb(0, 255, 255, 255),
-                Color.argb(55, 255, 255, 255),
-                Color.argb(0, 255, 255, 255)
-            ),
-            null,
-            Shader.TileMode.CLAMP
-        )
-        canvas.drawRect(iL, iT, iR, iT + dp(2.5f), edgePaint)
+        edgeShader?.let { shader ->
+            shaderMatrix.reset()
+            shaderMatrix.setScale(edgeW / baseTabWidth, 1f)
+            shaderMatrix.postTranslate(iL + edgeW * 0.15f, iT)
+            shader.setLocalMatrix(shaderMatrix)
+            canvas.drawRect(iL, iT, iR, iT + dp(2.5f), edgePaint)
+        }
 
-        // 3d  Specular caustic blob (parallax: fixed overhead light source)
         val specOff = -(indicatorPosition - 1f) * dp(10f)
         val specCx = indRect.centerX() + specOff
         val specCy = iT + dp(10f)
-        val specR = edgeW * 0.32f
-        specPaint.shader = RadialGradient(
-            specCx, specCy, specR,
-            intArrayOf(
-                Color.argb(50, 255, 255, 255),
-                Color.argb(16, 255, 255, 255),
-                Color.argb(0, 255, 255, 255)
-            ),
-            floatArrayOf(0f, 0.45f, 1f),
-            Shader.TileMode.CLAMP
-        )
-        canvas.drawRect(indRect, specPaint)
+        specShader?.let { shader ->
+            shaderMatrix.setTranslate(specCx, specCy)
+            shader.setLocalMatrix(shaderMatrix)
+            canvas.drawRect(indRect, specPaint)
+        }
 
-        // 3e  Shimmer sweep — constant-velocity seamless loop.
-        // Band travels from fully off the left edge (phase=0) to fully off
-        // the right edge (phase=1), so the RESTART loop point is invisible.
-        run {
-            val band = dp(56f)         // wide soft band = premium glow feel
-            val travel = indRect.width() + band * 2f
-            val sx = indRect.left - band + shimmerPhase * travel
-            shimPaint.shader = LinearGradient(
-                sx - band, iT, sx + band, iB,
-                intArrayOf(
-                    Color.argb(0,  255, 255, 255),
-                    Color.argb(6,  255, 255, 255),
-                    Color.argb(20, 255, 255, 255),
-                    Color.argb(6,  255, 255, 255),
-                    Color.argb(0,  255, 255, 255)
-                ),
-                floatArrayOf(0f, 0.25f, 0.5f, 0.75f, 1f),
-                Shader.TileMode.CLAMP
-            )
+        shimShader?.let { shader ->
+            val travel = indRect.width() + shimmerBandWidth * 2f
+            val sx = indRect.left - shimmerBandWidth + shimmerPhase * travel
+            shaderMatrix.setTranslate(sx, iT)
+            shader.setLocalMatrix(shaderMatrix)
             canvas.drawRect(indRect, shimPaint)
         }
 
-        // 3f  Bottom edge shadow (depth cue)
-        shadowPaint.shader = LinearGradient(
-            0f, iB - dp(10f), 0f, iB,
-            intArrayOf(Color.argb(0, 0, 0, 0), Color.argb(14, 0, 0, 0)),
-            null,
-            Shader.TileMode.CLAMP
-        )
         canvas.drawRect(indRect, shadowPaint)
-
         canvas.restore()
 
-        // ─ 4  Indicator border ───────────────────────────────────────────
+        // 4. Indicator border
         canvas.drawPath(indPath, indBorderPaint)
 
-        // ─ 5  Tab labels ─────────────────────────────────────────────────
+        // 5. Tab labels
         for (i in tabs.indices) {
             val cx = pad + tabW * i + tabW / 2f
             val cy = h / 2f + textYOff
@@ -286,8 +290,6 @@ class LiquidGlassTabBar @JvmOverloads constructor(
             canvas.drawText(tabs[i], cx, cy, textPaint)
         }
     }
-
-    // ── Touch handling ───────────────────────────────────────────────────
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -316,7 +318,6 @@ class LiquidGlassTabBar @JvmOverloads constructor(
                 if (isDragging) {
                     onDragEnd?.invoke()
                 } else {
-                    // Click → determine which tab was hit
                     val pad = dp(4f)
                     val tabW = (width - pad * 2) / tabs.size
                     val idx = ((event.x - pad) / tabW).toInt().coerceIn(0, tabs.size - 1)

@@ -1,6 +1,8 @@
 package com.guardianlock.app.ui
 
 import android.content.Intent
+import android.graphics.Color
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -10,11 +12,25 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.TextView
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.SystemBarStyle
+import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.lifecycle.lifecycleScope
 import com.guardianlock.app.R
+import com.guardianlock.app.data.AppMetadataCache
 import com.guardianlock.app.data.PreferenceManager
 import com.guardianlock.app.security.UnlockTracker
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
+/**
+ * Fallback Activity lock screen used when SYSTEM_ALERT_WINDOW is not granted.
+ * Primary instant locking uses [LockOverlayController].
+ */
 class LockScreenActivity : AppCompatActivity() {
 
     companion object {
@@ -23,32 +39,47 @@ class LockScreenActivity : AppCompatActivity() {
 
     private lateinit var prefManager: PreferenceManager
     private lateinit var pinPad: PinPadController
+    private lateinit var lockRootScroll: View
     private lateinit var appNameText: TextView
     private lateinit var appIconView: ImageView
+    private lateinit var welcomeOverlay: WelcomeAnimationView
 
     private var lockedPackageName: String? = null
-    private lateinit var welcomeOverlay: WelcomeAnimationView
     private var isUnlocking = false
     private var allowClose = false
+    private var metadataJob: Job? = null
 
     private val relaunchHandler = Handler(Looper.getMainLooper())
     private val relaunchRunnable = Runnable {
         val pkg = lockedPackageName ?: return@Runnable
         if (isFinishing || isDestroyed || isUnlocking || allowClose) return@Runnable
-        // UnlockTracker.currentForegroundPackage is kept continuously up to date by
-        // LockAccessibilityService and doesn't depend on Usage Access being granted,
-        // unlike a fresh UsageStatsManager query — more reliable anti-bypass check.
         if (UnlockTracker.currentForegroundPackage != pkg) return@Runnable
         startActivity(
             Intent(this, LockScreenActivity::class.java).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                        Intent.FLAG_ACTIVITY_NO_ANIMATION
+                )
                 putExtra(EXTRA_PACKAGE_NAME, pkg)
             }
         )
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
+        )
         super.onCreate(savedInstanceState)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            overrideActivityTransition(OVERRIDE_TRANSITION_OPEN, 0, 0)
+            overrideActivityTransition(OVERRIDE_TRANSITION_CLOSE, 0, 0)
+        } else {
+            @Suppress("DEPRECATION")
+            overridePendingTransition(0, 0)
+        }
 
         // Prevent screenshots
         window.setFlags(
@@ -58,7 +89,15 @@ class LockScreenActivity : AppCompatActivity() {
 
         setContentView(R.layout.activity_lock_screen)
 
-        // Attach the welcome-animation overlay on top of all content
+        lockRootScroll = findViewById(R.id.lockRootScroll)
+        ViewCompat.setOnApplyWindowInsetsListener(lockRootScroll) { v, insets ->
+            val bars = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            insets
+        }
+
         welcomeOverlay = WelcomeAnimationView(this)
         window.decorView.findViewById<FrameLayout>(android.R.id.content)
             .addView(
@@ -69,7 +108,7 @@ class LockScreenActivity : AppCompatActivity() {
                 )
             )
 
-        prefManager = PreferenceManager(this)
+        prefManager = PreferenceManager.getInstance(this)
         lockedPackageName = intent.getStringExtra(EXTRA_PACKAGE_NAME)
 
         if (lockedPackageName == null) {
@@ -81,13 +120,17 @@ class LockScreenActivity : AppCompatActivity() {
         appIconView = findViewById(R.id.appIconView)
 
         pinPad = PinPadController(
-            activity = this,
+            context = this,
+            rootView = lockRootScroll,
+            scope = lifecycleScope,
             prefManager = prefManager,
+            completeDelayMs = 0L,
+            isHostAlive = { !isFinishing && !isDestroyed },
             onPinEntered = { pin -> pinPad.verifyStoredPin(pin, onSuccess = ::handleUnlockSuccess) }
         )
         pinPad.setupNumPad()
         setupBackHandler()
-        displayAppInfo()
+        displayAppInfo(lockedPackageName!!)
     }
 
     override fun onResume() {
@@ -98,25 +141,26 @@ class LockScreenActivity : AppCompatActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        lockedPackageName = intent.getStringExtra(EXTRA_PACKAGE_NAME)
-        if (lockedPackageName == null) {
+        val newPkg = intent.getStringExtra(EXTRA_PACKAGE_NAME)
+        lockedPackageName = newPkg
+        if (newPkg == null) {
             finish()
             return
         }
         isUnlocking = false
         allowClose = false
 
-        // Cancel any in-progress wink animation and restore keypad visibility
         welcomeOverlay.cancel()
         welcomeOverlay.alpha = 1f
-        window.decorView.findViewById<FrameLayout>(android.R.id.content)
-            .getChildAt(0)?.visibility = View.VISIBLE
+        lockRootScroll.visibility = View.VISIBLE
 
         pinPad.resetForNewEntry()
-        displayAppInfo()
+        pinPad.resumeLockoutCountdownIfNeeded()
+        displayAppInfo(newPkg)
     }
 
     override fun onDestroy() {
+        metadataJob?.cancel()
         relaunchHandler.removeCallbacks(relaunchRunnable)
         pinPad.destroy()
         welcomeOverlay.cancel()
@@ -131,22 +175,31 @@ class LockScreenActivity : AppCompatActivity() {
         }
     }
 
-    private fun displayAppInfo() {
-        try {
-            val pm = packageManager
-            val appInfo = pm.getApplicationInfo(lockedPackageName!!, 0)
-            val appName = pm.getApplicationLabel(appInfo).toString()
-            appNameText.text = appName
-            appIconView.setImageDrawable(pm.getApplicationIcon(appInfo))
-        } catch (e: Exception) {
-            appNameText.text = "Locked App"
+    private fun displayAppInfo(pkg: String) {
+        metadataJob?.cancel()
+        val cached = AppMetadataCache.getCached(pkg)
+        if (cached != null) {
+            appNameText.text = cached.label
+            appIconView.setImageDrawable(cached.icon)
+            return
+        }
+
+        appNameText.text = "Locked App"
+        appIconView.setImageDrawable(null)
+        metadataJob = lifecycleScope.launch {
+            val meta = withContext(Dispatchers.IO) {
+                AppMetadataCache.loadAndCache(applicationContext, pkg)
+            }
+            if (!isFinishing && !isDestroyed && lockedPackageName == pkg) {
+                appNameText.text = meta.label
+                appIconView.setImageDrawable(meta.icon)
+            }
         }
     }
 
     private fun setupBackHandler() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                // Go home — don't let user back into the locked app
                 allowClose = true
                 val homeIntent = Intent(Intent.ACTION_MAIN).apply {
                     addCategory(Intent.CATEGORY_HOME)
@@ -162,12 +215,12 @@ class LockScreenActivity : AppCompatActivity() {
         isUnlocking = true
         lockedPackageName?.let { UnlockTracker.unlock(it) }
         if (prefManager.isWinkAnimationEnabled) {
-            // Hide the keypad immediately so it never bleeds through the overlay fade-out
-            window.decorView.findViewById<FrameLayout>(android.R.id.content)
-                .getChildAt(0)?.visibility = View.INVISIBLE
+            lockRootScroll.visibility = View.INVISIBLE
             val finishToken = pinPad.entrySessionToken
             welcomeOverlay.play {
-                if (!isFinishing && !isDestroyed && pinPad.isEntrySessionCurrent(finishToken)) finish()
+                if (!isFinishing && !isDestroyed && pinPad.isEntrySessionCurrent(finishToken)) {
+                    finish()
+                }
             }
         } else {
             finish()

@@ -27,22 +27,30 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Install Android 17 SDK
+        run: |
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" --install "platforms;android-37" "build-tools;37.0.0" "platform-tools"
+          if [ -d "$ANDROID_HOME/platforms/android-37.0" ] && [ ! -d "$ANDROID_HOME/platforms/android-37" ]; then
+            ln -s "$ANDROID_HOME/platforms/android-37.0" "$ANDROID_HOME/platforms/android-37"
+          fi
+
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
-
-      # Non-blocking for now: this is this project's first CI run ever, and
-      # lint may surface pre-existing warnings unrelated to any particular
-      # change. Tighten to a hard gate (drop continue-on-error) once a clean
-      # baseline run has been seen.
-      - name: Lint
-        run: ./gradlew lint --no-daemon
-        continue-on-error: true
 
       - name: Unit tests
         run: ./gradlew testDebugUnitTest --no-daemon
 
+      - name: Lint
+        run: ./gradlew lintDebug --no-daemon
+        continue-on-error: true
+
       - name: Assemble debug APK
         run: ./gradlew assembleDebug --no-daemon
+
+      - name: Assemble release APK
+        run: ./gradlew assembleRelease --no-daemon
 
       - name: Upload debug APK
         uses: actions/upload-artifact@v4

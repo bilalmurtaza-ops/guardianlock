@@ -1,6 +1,7 @@
 package com.guardianlock.app.ui
 
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
 import android.text.Editable
@@ -15,6 +16,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.guardianlock.app.R
+import com.guardianlock.app.data.AppMetadataCache
 import com.guardianlock.app.data.PreferenceManager
 import com.guardianlock.app.model.AppInfo
 import kotlinx.coroutines.Dispatchers
@@ -26,7 +28,8 @@ import kotlinx.coroutines.withContext
 class AppsFragment : Fragment() {
 
     private companion object {
-        const val SEARCH_DEBOUNCE_MS = 200L
+        const val SEARCH_DEBOUNCE_MS = 160L
+        const val SETTINGS_PACKAGE = "com.android.settings"
     }
 
     private lateinit var prefManager: PreferenceManager
@@ -34,7 +37,6 @@ class AppsFragment : Fragment() {
     private lateinit var appListAdapter: AppListAdapter
     private lateinit var lockedCountText: TextView
     private lateinit var searchBar: EditText
-    private val apps = mutableListOf<AppInfo>()
     private var searchDebounceJob: Job? = null
 
     override fun onCreateView(
@@ -43,7 +45,7 @@ class AppsFragment : Fragment() {
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
-        prefManager = PreferenceManager(requireContext())
+        prefManager = PreferenceManager.getInstance(requireContext())
 
         lockedCountText = view.findViewById(R.id.lockedCountText)
         searchBar = view.findViewById(R.id.searchBar)
@@ -62,9 +64,10 @@ class AppsFragment : Fragment() {
             override fun afterTextChanged(s: Editable?) {}
         })
 
-        appListAdapter = AppListAdapter(apps) { appInfo, isLocked ->
+        appListAdapter = AppListAdapter { appInfo, isLocked ->
             if (isLocked) {
                 prefManager.addLockedApp(appInfo.packageName)
+                AppMetadataCache.put(appInfo.packageName, appInfo.appName, appInfo.icon)
             } else {
                 prefManager.removeLockedApp(appInfo.packageName)
             }
@@ -82,43 +85,66 @@ class AppsFragment : Fragment() {
         if (::lockedCountText.isInitialized) updateLockedCount()
     }
 
-    /**
-     * PackageManager enumeration + icon decoding for every installed app is
-     * genuinely slow on a phone with hundreds of apps — doing it synchronously
-     * on the main thread (as this used to) is a guaranteed jank/ANR risk.
-     * viewLifecycleOwner.lifecycleScope auto-cancels this if the view is torn
-     * down mid-load, so there's no risk of touching a dead RecyclerView.
-     */
     private fun loadApps() {
         val ctx = requireContext().applicationContext
         val lockedApps = prefManager.getLockedApps()
 
         viewLifecycleOwner.lifecycleScope.launch {
             val loaded = withContext(Dispatchers.IO) { buildAppList(ctx, lockedApps) }
-            apps.clear()
-            apps.addAll(loaded)
-            appListAdapter.refilter()
+            appListAdapter.submitApps(loaded)
             updateLockedCount()
         }
     }
 
     private fun buildAppList(ctx: Context, lockedApps: Set<String>): List<AppInfo> {
         val pm = ctx.packageManager
-        val installedApps = pm.getInstalledApplications(PackageManager.GET_META_DATA)
+        val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val resolveInfos = pm.queryIntentActivities(launcherIntent, PackageManager.MATCH_ALL)
 
-        val result = ArrayList<AppInfo>(installedApps.size)
-        for (appInfo in installedApps) {
-            if (appInfo.packageName == ctx.packageName) continue
-            if (pm.getLaunchIntentForPackage(appInfo.packageName) == null) continue
+        val seenPackages = HashSet<String>(resolveInfos.size + 1)
+        val result = ArrayList<AppInfo>(resolveInfos.size + 1)
+
+        for (ri in resolveInfos) {
+            val pkg = ri.activityInfo?.packageName ?: continue
+            if (pkg == ctx.packageName || !seenPackages.add(pkg)) continue
+
+            val label = ri.loadLabel(pm).toString()
+            val icon = ri.loadIcon(pm)
+            val isLocked = lockedApps.contains(pkg)
+            if (isLocked) {
+                AppMetadataCache.put(pkg, label, icon)
+            }
 
             result.add(
                 AppInfo(
-                    packageName = appInfo.packageName,
-                    appName = pm.getApplicationLabel(appInfo).toString(),
-                    icon = pm.getApplicationIcon(appInfo),
-                    isLocked = lockedApps.contains(appInfo.packageName)
+                    packageName = pkg,
+                    appName = label,
+                    icon = icon,
+                    isLocked = isLocked
                 )
             )
+        }
+
+        // Ensure Settings can always be locked even if hidden/renamed from launcher queries on some OEMs.
+        if (SETTINGS_PACKAGE !in seenPackages) {
+            try {
+                val settingsInfo = pm.getApplicationInfo(SETTINGS_PACKAGE, 0)
+                val label = pm.getApplicationLabel(settingsInfo).toString()
+                val icon = pm.getApplicationIcon(settingsInfo)
+                val isLocked = lockedApps.contains(SETTINGS_PACKAGE)
+                if (isLocked) {
+                    AppMetadataCache.put(SETTINGS_PACKAGE, label, icon)
+                }
+                result.add(
+                    AppInfo(
+                        packageName = SETTINGS_PACKAGE,
+                        appName = label,
+                        icon = icon,
+                        isLocked = isLocked
+                    )
+                )
+            } catch (_: Exception) {
+            }
         }
 
         result.sortWith(compareByDescending<AppInfo> { it.isLocked }.thenBy { it.appName.lowercase() })
