@@ -20,6 +20,7 @@ import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -202,9 +203,13 @@ class SecureConfigStoreTest {
 
     @Test
     fun `differential persistence encrypts only dirty fields and coalesces no-ops`() = runTest {
-        val ds = createDataStore("differential")
-        val cipher = JvmAesGcmCipher()
+        val dir = tempFolder.newFolder()
         val dispatcher = StandardTestDispatcher(testScheduler)
+        val ds = PreferenceDataStoreFactory.create(
+            scope = CoroutineScope(backgroundScope.coroutineContext + dispatcher),
+            produceFile = { File(dir, "differential.preferences_pb") },
+        )
+        val cipher = JvmAesGcmCipher()
         val store = SecureConfigStore(ds, cipher, ioDispatcher = dispatcher)
 
         store.savePin("4829")
@@ -215,17 +220,20 @@ class SecureConfigStoreTest {
         // Single field edit must encrypt only 1 key (not all 7)
         store.setRelockPolicy(RelockPolicy.GRACE_30_SECONDS)
         testScheduler.advanceUntilIdle()
+        store.awaitPendingWrites()
         assertEquals(baselineEncrypts + 1, cipher.encryptCalls)
 
         // Setting the exact same value is a no-op (0 extra encrypts)
         store.setRelockPolicy(RelockPolicy.GRACE_30_SECONDS)
         testScheduler.advanceUntilIdle()
+        store.awaitPendingWrites()
         assertEquals(baselineEncrypts + 1, cipher.encryptCalls)
 
         // Burst toggling multiple apps before scheduler drains coalesces locked_apps into 1 encrypt
         store.addLockedApp("com.instagram.android")
         store.addLockedApp("com.whatsapp")
         testScheduler.advanceUntilIdle()
+        store.awaitPendingWrites()
         assertEquals(baselineEncrypts + 2, cipher.encryptCalls)
     }
 }

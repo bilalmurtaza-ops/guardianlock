@@ -17,6 +17,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -69,6 +70,9 @@ class SecureConfigStore(
 
     @Volatile
     private var loaded = false
+
+    @Volatile
+    private var activePersistJob: Job? = null
 
     private var lastPersistedSnapshot: LockConfigSnapshot? = null
 
@@ -220,6 +224,14 @@ class SecureConfigStore(
         enqueuePersist()
     }
 
+    internal suspend fun awaitPendingWrites() {
+        while (true) {
+            val job = activePersistJob ?: break
+            job.join()
+            if (!persistRunning.get()) break
+        }
+    }
+
     private fun ensureLoadedIfPossible() {
         if (!loaded) ensureLoadedBlocking()
     }
@@ -233,7 +245,7 @@ class SecureConfigStore(
     private fun enqueuePersist() {
         persistDirty.set(true)
         if (!persistRunning.compareAndSet(false, true)) return
-        ioScope.launch {
+        activePersistJob = ioScope.launch {
             while (true) {
                 persistDirty.set(false)
                 try {
