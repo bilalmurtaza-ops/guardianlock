@@ -2,8 +2,6 @@
 <resources>
     <!-- Base -->
     <color name="background">#FF050508</color>
-    <color name="surface">#FF121212</color>
-    <color name="surface_elevated">#FF1E1E1E</color>
     <color name="primary">#F0FFFFFF</color>
     <color name="primary_dark">#CCFFFFFF</color>
     <color name="text_primary">#F0FFFFFF</color>
@@ -13,8 +11,6 @@
     <color name="accent_green">#FF69F0AE</color>
     <color name="accent_orange">#FFFFAB40</color>
     <color name="divider">#12FFFFFF</color>
-    <color name="numpad_bg">#FF1A1A1A</color>
-    <color name="numpad_ripple">#33FFFFFF</color>
 
     <!-- Glass Material -->
     <color name="glass_bg">#0AFFFFFF</color>

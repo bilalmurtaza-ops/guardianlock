@@ -3,7 +3,6 @@
     android:id="@+id/setupRootScroll"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@color/background"
     android:fillViewport="true"
     android:overScrollMode="never">
 
@@ -15,7 +14,20 @@
         android:paddingHorizontal="24dp"
         android:paddingVertical="16dp">
 
-        <View
+        <TextView
+            android:id="@+id/storageResetBanner"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="12dp"
+            android:background="@drawable/bg_error_orange"
+            android:paddingHorizontal="16dp"
+            android:paddingVertical="10dp"
+            android:text="@string/storage_reset_notice"
+            android:textColor="@color/accent_orange"
+            android:textSize="12sp"
+            android:visibility="gone" />
+
+        <Space
             android:layout_width="0dp"
             android:layout_height="0dp"
             android:layout_weight="1" />
@@ -25,7 +37,7 @@
             android:layout_width="56dp"
             android:layout_height="56dp"
             android:layout_marginBottom="20dp"
-            android:contentDescription="Shield"
+            android:contentDescription="@string/cd_app_shield"
             android:src="@drawable/ic_shield" />
 
         <!-- Title -->
@@ -35,7 +47,7 @@
             android:layout_height="wrap_content"
             android:layout_marginBottom="8dp"
             android:fontFamily="sans-serif-medium"
-            android:text="Create PIN"
+            android:text="@string/pin_setup_create_title"
             android:textColor="@color/text_primary"
             android:textSize="26sp" />
 
@@ -44,71 +56,108 @@
             android:id="@+id/subtitleText"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginBottom="32dp"
-            android:text="Set a 4-digit PIN to protect your apps"
+            android:layout_marginBottom="18dp"
+            android:gravity="center"
             android:textColor="@color/text_secondary"
             android:textSize="14sp" />
 
-        <!-- PIN dots -->
+        <!-- PIN length selector (shown during initial Create step) -->
+        <LinearLayout
+            android:id="@+id/pinLengthSelector"
+            android:layout_width="200dp"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="20dp"
+            android:background="@drawable/bg_search_bar"
+            android:orientation="horizontal"
+            android:padding="4dp"
+            android:visibility="gone">
+
+            <TextView
+                android:id="@+id/btnPinLength4"
+                style="@style/SegmentedOption"
+                android:text="@string/pin_length_4_digits" />
+
+            <TextView
+                android:id="@+id/btnPinLength6"
+                style="@style/SegmentedOption"
+                android:text="@string/pin_length_6_digits" />
+        </LinearLayout>
+
+        <!-- PIN dots (supports 4 or 6 digits) -->
         <LinearLayout
             android:id="@+id/pinDotsContainer"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginBottom="8dp"
             android:gravity="center"
+            android:importantForAccessibility="yes"
             android:orientation="horizontal">
 
             <ImageView
                 android:layout_width="16dp"
                 android:layout_height="16dp"
                 android:layout_margin="14dp"
-                android:contentDescription="PIN digit"
+                android:contentDescription="@null"
+                android:importantForAccessibility="no"
                 android:src="@drawable/pin_dot_empty" />
 
             <ImageView
                 android:layout_width="16dp"
                 android:layout_height="16dp"
                 android:layout_margin="14dp"
-                android:contentDescription="PIN digit"
+                android:contentDescription="@null"
+                android:importantForAccessibility="no"
                 android:src="@drawable/pin_dot_empty" />
 
             <ImageView
                 android:layout_width="16dp"
                 android:layout_height="16dp"
                 android:layout_margin="14dp"
-                android:contentDescription="PIN digit"
+                android:contentDescription="@null"
+                android:importantForAccessibility="no"
                 android:src="@drawable/pin_dot_empty" />
 
             <ImageView
                 android:layout_width="16dp"
                 android:layout_height="16dp"
                 android:layout_margin="14dp"
-                android:contentDescription="PIN digit"
+                android:contentDescription="@null"
+                android:importantForAccessibility="no"
                 android:src="@drawable/pin_dot_empty" />
+
+            <ImageView
+                android:layout_width="16dp"
+                android:layout_height="16dp"
+                android:layout_margin="10dp"
+                android:contentDescription="@null"
+                android:importantForAccessibility="no"
+                android:src="@drawable/pin_dot_empty"
+                android:visibility="gone" />
+
+            <ImageView
+                android:layout_width="16dp"
+                android:layout_height="16dp"
+                android:layout_margin="10dp"
+                android:contentDescription="@null"
+                android:importantForAccessibility="no"
+                android:src="@drawable/pin_dot_empty"
+                android:visibility="gone" />
         </LinearLayout>
 
-        <LinearLayout
-            android:id="@+id/errorContainer"
+        <TextView
+            android:id="@+id/errorText"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginBottom="20dp"
             android:background="@drawable/bg_error_red"
             android:gravity="center"
-            android:orientation="horizontal"
             android:paddingHorizontal="16dp"
             android:paddingVertical="8dp"
-            android:visibility="invisible">
+            android:textColor="@color/error"
+            android:textSize="13sp"
+            android:visibility="invisible" />
 
-            <TextView
-                android:id="@+id/errorText"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text=" "
-                android:textColor="@color/error"
-                android:textSize="13sp" />
-        </LinearLayout>
-
-        <View
+        <Space
             android:layout_width="0dp"
             android:layout_height="0dp"
             android:layout_weight="0.4" />
@@ -121,38 +170,38 @@
             android:rowCount="4"
             android:useDefaultMargins="false">
 
-            <TextView android:id="@+id/btn1" style="@style/NumPadButton" android:text="1" />
-            <TextView android:id="@+id/btn2" style="@style/NumPadButton" android:text="2" />
-            <TextView android:id="@+id/btn3" style="@style/NumPadButton" android:text="3" />
-            <TextView android:id="@+id/btn4" style="@style/NumPadButton" android:text="4" />
-            <TextView android:id="@+id/btn5" style="@style/NumPadButton" android:text="5" />
-            <TextView android:id="@+id/btn6" style="@style/NumPadButton" android:text="6" />
-            <TextView android:id="@+id/btn7" style="@style/NumPadButton" android:text="7" />
-            <TextView android:id="@+id/btn8" style="@style/NumPadButton" android:text="8" />
-            <TextView android:id="@+id/btn9" style="@style/NumPadButton" android:text="9" />
+            <TextView android:id="@+id/btn1" style="@style/NumPadButton" android:text="@string/pin_dot_1" />
+            <TextView android:id="@+id/btn2" style="@style/NumPadButton" android:text="@string/pin_dot_2" />
+            <TextView android:id="@+id/btn3" style="@style/NumPadButton" android:text="@string/pin_dot_3" />
+            <TextView android:id="@+id/btn4" style="@style/NumPadButton" android:text="@string/pin_dot_4" />
+            <TextView android:id="@+id/btn5" style="@style/NumPadButton" android:text="@string/pin_dot_5" />
+            <TextView android:id="@+id/btn6" style="@style/NumPadButton" android:text="@string/pin_dot_6" />
+            <TextView android:id="@+id/btn7" style="@style/NumPadButton" android:text="@string/pin_dot_7" />
+            <TextView android:id="@+id/btn8" style="@style/NumPadButton" android:text="@string/pin_dot_8" />
+            <TextView android:id="@+id/btn9" style="@style/NumPadButton" android:text="@string/pin_dot_9" />
 
-            <!-- Empty space bottom-left -->
-            <View
+            <Space
                 android:layout_width="76dp"
                 android:layout_height="76dp"
                 android:layout_margin="7dp" />
 
-            <TextView android:id="@+id/btn0" style="@style/NumPadButton" android:text="0" />
+            <TextView android:id="@+id/btn0" style="@style/NumPadButton" android:text="@string/pin_dot_0" />
 
-            <!-- Delete button -->
             <ImageView
                 android:id="@+id/btnDelete"
                 android:layout_width="76dp"
                 android:layout_height="76dp"
                 android:layout_margin="7dp"
                 android:background="@drawable/bg_numpad_button"
-                android:contentDescription="Delete"
+                android:clickable="true"
+                android:contentDescription="@string/cd_delete_digit"
+                android:focusable="true"
                 android:padding="24dp"
                 android:scaleType="centerInside"
                 android:src="@drawable/ic_backspace" />
         </GridLayout>
 
-        <View
+        <Space
             android:layout_width="0dp"
             android:layout_height="0dp"
             android:layout_weight="1" />

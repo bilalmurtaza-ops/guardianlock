@@ -10,33 +10,54 @@ import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RadialGradient
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
+import android.os.Bundle
 import android.util.AttributeSet
+import android.util.TypedValue
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
+import android.view.accessibility.AccessibilityEvent
 import android.view.animation.LinearInterpolator
+import androidx.core.view.ViewCompat
+import androidx.core.view.accessibility.AccessibilityNodeInfoCompat
+import androidx.customview.widget.ExploreByTouchHelper
+import com.guardianlock.app.R
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.floor
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /**
- * iOS 26-inspired Liquid Glass navigation bar with pre-allocated shaders
- * and zero per-frame allocations inside [onDraw].
+ * Liquid Glass navigation bar with pre-allocated shaders, zero per-frame allocations
+ * inside [onDraw], and [ExploreByTouchHelper] virtual tab nodes for full TalkBack support.
  */
 class LiquidGlassTabBar @JvmOverloads constructor(
     context: Context,
-    attrs: AttributeSet? = null
+    attrs: AttributeSet? = null,
 ) : View(context, attrs) {
 
-    private val tabs = listOf("Apps", "Perms", "Auth")
+    private val tabs = listOf(
+        context.getString(R.string.tab_apps),
+        context.getString(R.string.tab_perms),
+        context.getString(R.string.tab_auth),
+    )
+
+    private var lastSelectedIndex = 0
 
     var indicatorPosition: Float = 0f
         set(value) {
             field = value.coerceIn(0f, (tabs.size - 1).toFloat())
+            val rounded = field.roundToInt()
+            if (rounded != lastSelectedIndex) {
+                lastSelectedIndex = rounded
+                accessibilityHelper.invalidateRoot()
+            }
             invalidate()
         }
 
@@ -112,8 +133,21 @@ class LiquidGlassTabBar @JvmOverloads constructor(
     private var baseTabWidth = 1f
     private var shimmerBandWidth = dp(56f)
 
+    private val accessibilityHelper = TabAccessibilityHelper()
+
+    init {
+        isFocusable = true
+        ViewCompat.setAccessibilityDelegate(this, accessibilityHelper)
+    }
+
     private fun dp(v: Float) = v * resources.displayMetrics.density
-    private fun sp(v: Float) = v * resources.displayMetrics.scaledDensity
+
+    private fun sp(v: Float) = TypedValue.applyDimension(
+        TypedValue.COMPLEX_UNIT_SP,
+        v,
+        resources.displayMetrics,
+    )
+
     private val textYOff: Float by lazy {
         val fm = textPaint.fontMetrics
         -(fm.ascent + fm.descent) / 2f
@@ -153,59 +187,73 @@ class LiquidGlassTabBar @JvmOverloads constructor(
         shimmerBandWidth = dp(56f)
 
         gradPaint.shader = LinearGradient(
-            0f, iT, 0f, iB,
+            0f,
+            iT,
+            0f,
+            iB,
             intArrayOf(
                 Color.argb(48, 255, 255, 255),
                 Color.argb(10, 255, 255, 255),
-                Color.argb(0, 0, 0, 0)
+                Color.argb(0, 0, 0, 0),
             ),
             floatArrayOf(0f, 0.35f, 1f),
-            Shader.TileMode.CLAMP
+            Shader.TileMode.CLAMP,
         )
 
         edgeShader = LinearGradient(
-            0f, 0f, baseTabWidth * 0.7f, 0f,
+            0f,
+            0f,
+            baseTabWidth * 0.7f,
+            0f,
             intArrayOf(
                 Color.argb(0, 255, 255, 255),
                 Color.argb(55, 255, 255, 255),
-                Color.argb(0, 255, 255, 255)
+                Color.argb(0, 255, 255, 255),
             ),
             null,
-            Shader.TileMode.CLAMP
+            Shader.TileMode.CLAMP,
         )
         edgePaint.shader = edgeShader
 
         specShader = RadialGradient(
-            0f, 0f, (baseTabWidth * 0.32f).coerceAtLeast(1f),
+            0f,
+            0f,
+            (baseTabWidth * 0.32f).coerceAtLeast(1f),
             intArrayOf(
                 Color.argb(50, 255, 255, 255),
                 Color.argb(16, 255, 255, 255),
-                Color.argb(0, 255, 255, 255)
+                Color.argb(0, 255, 255, 255),
             ),
             floatArrayOf(0f, 0.45f, 1f),
-            Shader.TileMode.CLAMP
+            Shader.TileMode.CLAMP,
         )
         specPaint.shader = specShader
 
         shimShader = LinearGradient(
-            -shimmerBandWidth, 0f, shimmerBandWidth, iB - iT,
+            -shimmerBandWidth,
+            0f,
+            shimmerBandWidth,
+            iB - iT,
             intArrayOf(
                 Color.argb(0, 255, 255, 255),
                 Color.argb(6, 255, 255, 255),
                 Color.argb(20, 255, 255, 255),
                 Color.argb(6, 255, 255, 255),
-                Color.argb(0, 255, 255, 255)
+                Color.argb(0, 255, 255, 255),
             ),
             floatArrayOf(0f, 0.25f, 0.5f, 0.75f, 1f),
-            Shader.TileMode.CLAMP
+            Shader.TileMode.CLAMP,
         )
         shimPaint.shader = shimShader
 
         shadowPaint.shader = LinearGradient(
-            0f, iB - dp(10f), 0f, iB,
+            0f,
+            iB - dp(10f),
+            0f,
+            iB,
             intArrayOf(Color.argb(0, 0, 0, 0), Color.argb(14, 0, 0, 0)),
             null,
-            Shader.TileMode.CLAMP
+            Shader.TileMode.CLAMP,
         )
     }
 
@@ -319,9 +367,11 @@ class LiquidGlassTabBar @JvmOverloads constructor(
                     onDragEnd?.invoke()
                 } else {
                     val pad = dp(4f)
-                    val tabW = (width - pad * 2) / tabs.size
+                    val tabW = ((width - pad * 2) / tabs.size).coerceAtLeast(1f)
                     val idx = ((event.x - pad) / tabW).toInt().coerceIn(0, tabs.size - 1)
                     onTabSelected?.invoke(idx)
+                    accessibilityHelper.sendEventForVirtualView(idx, AccessibilityEvent.TYPE_VIEW_CLICKED)
+                    performClick()
                 }
                 isDragging = false
                 return true
@@ -334,5 +384,74 @@ class LiquidGlassTabBar @JvmOverloads constructor(
             }
         }
         return super.onTouchEvent(event)
+    }
+
+    override fun performClick(): Boolean {
+        super.performClick()
+        return true
+    }
+
+    override fun dispatchHoverEvent(event: MotionEvent): Boolean {
+        return accessibilityHelper.dispatchHoverEvent(event) || super.dispatchHoverEvent(event)
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        return accessibilityHelper.dispatchKeyEvent(event) || super.dispatchKeyEvent(event)
+    }
+
+    override fun onFocusChanged(gainFocus: Boolean, direction: Int, previouslyFocusedRect: Rect?) {
+        super.onFocusChanged(gainFocus, direction, previouslyFocusedRect)
+        accessibilityHelper.onFocusChanged(gainFocus, direction, previouslyFocusedRect)
+    }
+
+    private inner class TabAccessibilityHelper : ExploreByTouchHelper(this) {
+
+        override fun getVirtualViewAt(x: Float, y: Float): Int {
+            if (x < 0f || x > width.toFloat() || y < 0f || y > height.toFloat()) {
+                return INVALID_ID
+            }
+            val pad = dp(4f)
+            val tabW = ((width - pad * 2f) / tabs.size).coerceAtLeast(1f)
+            return ((x - pad) / tabW).toInt().coerceIn(0, tabs.size - 1)
+        }
+
+        override fun getVisibleVirtualViews(virtualViewIds: MutableList<Int>) {
+            for (i in tabs.indices) {
+                virtualViewIds.add(i)
+            }
+        }
+
+        override fun onPopulateNodeForVirtualView(
+            virtualViewId: Int,
+            node: AccessibilityNodeInfoCompat,
+        ) {
+            val label = tabs.getOrElse(virtualViewId) { "" }
+            node.text = label
+            node.contentDescription = label
+            node.className = "android.widget.Button"
+            node.isSelected = indicatorPosition.roundToInt() == virtualViewId
+            node.isClickable = true
+            node.addAction(AccessibilityNodeInfoCompat.ACTION_CLICK)
+
+            val pad = dp(4f)
+            val tabW = ((width - pad * 2f) / tabs.size).coerceAtLeast(1f)
+            val left = (pad + virtualViewId * tabW).toInt()
+            val right = (left + tabW.toInt()).coerceAtLeast(left + 1)
+            node.setBoundsInParent(Rect(left, 0, right, height.coerceAtLeast(1)))
+        }
+
+        override fun onPerformActionForVirtualView(
+            virtualViewId: Int,
+            action: Int,
+            arguments: Bundle?,
+        ): Boolean {
+            if (action == AccessibilityNodeInfoCompat.ACTION_CLICK && virtualViewId in tabs.indices) {
+                onTabSelected?.invoke(virtualViewId)
+                invalidateVirtualView(virtualViewId)
+                sendEventForVirtualView(virtualViewId, AccessibilityEvent.TYPE_VIEW_CLICKED)
+                return true
+            }
+            return false
+        }
     }
 }

@@ -3,35 +3,23 @@
     android:id="@+id/mainRoot"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@color/background"
     android:orientation="vertical">
 
     <!-- Header -->
-    <LinearLayout
+    <TextView
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
+        android:drawableStart="@drawable/ic_shield"
+        android:drawablePadding="12dp"
+        android:fontFamily="sans-serif-medium"
         android:gravity="center_vertical"
-        android:orientation="horizontal"
         android:paddingStart="24dp"
-        android:paddingEnd="24dp"
         android:paddingTop="20dp"
-        android:paddingBottom="8dp">
-
-        <ImageView
-            android:layout_width="28dp"
-            android:layout_height="28dp"
-            android:layout_marginEnd="12dp"
-            android:contentDescription="Shield"
-            android:src="@drawable/ic_shield" />
-
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:fontFamily="sans-serif-medium"
-            android:text="GuardianLock"
-            android:textColor="@color/text_primary"
-            android:textSize="22sp" />
-    </LinearLayout>
+        android:paddingEnd="24dp"
+        android:paddingBottom="8dp"
+        android:text="@string/app_name"
+        android:textColor="@color/text_primary"
+        android:textSize="22sp" />
 
     <!-- Liquid Glass Tab Bar -->
     <com.guardianlock.app.ui.LiquidGlassTabBar

@@ -14,24 +14,26 @@ import android.view.MotionEvent
 import android.view.VelocityTracker
 import android.view.View
 import android.view.ViewConfiguration
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
 import androidx.dynamicanimation.animation.FloatPropertyCompat
 import androidx.dynamicanimation.animation.SpringAnimation
 import androidx.dynamicanimation.animation.SpringForce
-import com.guardianlock.app.data.PreferenceManager
 import kotlin.math.abs
 
 /**
- * Bespoke precision switch inspired by anodized hardware and ceramic surfaces.
- *
- * - Compact 52x30dp pill geometry with zero oversized glow halos or clipped wipes.
- * - Smooth per-channel color interpolation from recessed obsidian (OFF) to
- *   anodized emerald-jade (ON), paired with Braun-style `I` / `○` micro-indicators.
- * - Sculpted satin-graphite-to-ceramic thumb with subtle dome specular lighting,
- *   soft drop shadow, and velocity-coupled spring physics (handoff on flick).
+ * Bespoke precision switch inspired by anodized hardware and ceramic surfaces,
+ * featuring velocity-coupled spring physics and full Android `Switch` accessibility semantics.
  */
-class PremiumToggle(context: Context, attrs: AttributeSet? = null) : View(context, attrs) {
+class PremiumToggle @JvmOverloads constructor(
+    context: Context,
+    attrs: AttributeSet? = null,
+) : View(context, attrs) {
 
     private var _isChecked = false
+    private var handlingTouchUp = false
+
+    var isHapticEnabled: Boolean = true
 
     var isChecked: Boolean
         get() = _isChecked
@@ -48,6 +50,7 @@ class PremiumToggle(context: Context, attrs: AttributeSet? = null) : View(contex
             thumbVelocity = 0f
             invalidate()
         }
+        sendAccessibilityEvent(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED)
         onCheckedChangeListener?.invoke(checked)
     }
 
@@ -67,9 +70,20 @@ class PremiumToggle(context: Context, attrs: AttributeSet? = null) : View(contex
     private var pressScale = 1f
 
     init {
+        isFocusable = true
+        isClickable = true
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
             setLayerType(LAYER_TYPE_SOFTWARE, null)
         }
+    }
+
+    override fun getAccessibilityClassName(): CharSequence = "android.widget.Switch"
+
+    override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
+        super.onInitializeAccessibilityNodeInfo(info)
+        info.isCheckable = true
+        info.isChecked = _isChecked
+        info.isClickable = isEnabled
     }
 
     private val thumbPositionProperty = object : FloatPropertyCompat<PremiumToggle>("thumbPosition") {
@@ -128,6 +142,10 @@ class PremiumToggle(context: Context, attrs: AttributeSet? = null) : View(contex
     private val flingVelocity = ViewConfiguration.get(context).scaledMinimumFlingVelocity.toFloat()
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (!isEnabled) {
+            recycleTracker()
+            return false
+        }
         val tracker = velocityTracker ?: VelocityTracker.obtain().also { velocityTracker = it }
         tracker.addMovement(event)
 
@@ -168,7 +186,11 @@ class PremiumToggle(context: Context, attrs: AttributeSet? = null) : View(contex
                     0f
                 }
                 commit(target, handoffVelocity)
-                if (!isDragging) performClick()
+                if (!isDragging) {
+                    handlingTouchUp = true
+                    performClick()
+                    handlingTouchUp = false
+                }
                 recycleTracker()
             }
             MotionEvent.ACTION_CANCEL -> {
@@ -182,8 +204,11 @@ class PremiumToggle(context: Context, attrs: AttributeSet? = null) : View(contex
     }
 
     override fun performClick(): Boolean {
-        super.performClick()
-        return true
+        val handled = super.performClick()
+        if (!handlingTouchUp && isEnabled) {
+            commit(!_isChecked, startVelocity = 0f)
+        }
+        return handled || true
     }
 
     private fun releasePress() {
@@ -202,12 +227,10 @@ class PremiumToggle(context: Context, attrs: AttributeSet? = null) : View(contex
         _isChecked = target
         springToState(target, startVelocity)
         if (changed) {
-            try {
-                if (PreferenceManager.getInstance(context).isHapticFeedbackEnabled) {
-                    HapticEngine.keyTap(context)
-                }
-            } catch (_: Exception) {
+            if (isHapticEnabled) {
+                HapticEngine.keyTap(context)
             }
+            sendAccessibilityEvent(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED)
             onCheckedChangeListener?.invoke(target)
         }
     }
@@ -248,16 +271,21 @@ class PremiumToggle(context: Context, attrs: AttributeSet? = null) : View(contex
         val top = h / 2f - trackHeight / 2f
         val bottom = top + trackHeight
         trackDepthPaint.shader = LinearGradient(
-            0f, top, 0f, bottom,
+            0f,
+            top,
+            0f,
+            bottom,
             intArrayOf(0x18000000, 0x00000000, 0x18FFFFFF),
             floatArrayOf(0f, 0.45f, 1f),
-            Shader.TileMode.CLAMP
+            Shader.TileMode.CLAMP,
         )
         thumbDomePaint.shader = RadialGradient(
-            0f, 0f, thumbRadius * 0.9f,
+            0f,
+            0f,
+            thumbRadius * 0.9f,
             intArrayOf(0x4DFFFFFF, 0x00FFFFFF),
             floatArrayOf(0f, 1f),
-            Shader.TileMode.CLAMP
+            Shader.TileMode.CLAMP,
         )
     }
 
@@ -317,7 +345,7 @@ class PremiumToggle(context: Context, attrs: AttributeSet? = null) : View(contex
             thumbCenterX - thumbRadius - stretchLeft,
             cy - halfHeight,
             thumbCenterX + thumbRadius + stretchRight,
-            cy + halfHeight
+            cy + halfHeight,
         )
 
         canvas.save()
@@ -353,7 +381,7 @@ class PremiumToggle(context: Context, attrs: AttributeSet? = null) : View(contex
             (aA + (aB - aA) * t).toInt(),
             (rA + (rB - rA) * t).toInt(),
             (gA + (gB - gA) * t).toInt(),
-            (bA + (bB - bA) * t).toInt()
+            (bA + (bB - bA) * t).toInt(),
         )
     }
 }

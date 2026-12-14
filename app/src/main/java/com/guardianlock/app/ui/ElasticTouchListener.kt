@@ -7,14 +7,14 @@ import android.view.animation.DecelerateInterpolator
 import android.view.animation.OvershootInterpolator
 
 /**
- * iOS 26-style elastic touch: scales down on press, follows drag with rubber-band
- * translation, and springs back with overshoot on release.
+ * Elastic touch feedback: scales down on press, tracks drag with subtle rubber-band
+ * translation, springs back with overshoot on release, and delegates clicks through
+ * standard [View.performClick] so TalkBack, Switch Access, and keyboard remain intact.
  */
 class ElasticTouchListener(
     private val scaleDown: Float = 0.88f,
     private val maxTranslationDp: Float = 10f,
     private val onDown: (() -> Unit)? = null,
-    private val onClick: (() -> Unit)? = null
 ) : View.OnTouchListener {
 
     private var startX = 0f
@@ -48,7 +48,7 @@ class ElasticTouchListener(
             MotionEvent.ACTION_UP -> {
                 springBack(v)
                 if (event.x in 0f..v.width.toFloat() && event.y in 0f..v.height.toFloat()) {
-                    onClick?.invoke()
+                    v.performClick()
                 }
             }
             MotionEvent.ACTION_CANCEL -> {

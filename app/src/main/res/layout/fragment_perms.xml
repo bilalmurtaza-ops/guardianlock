@@ -2,7 +2,6 @@
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@color/background"
     android:fillViewport="true">
 
     <LinearLayout
@@ -13,27 +12,20 @@
         android:paddingTop="14dp"
         android:paddingBottom="24dp">
 
-        <LinearLayout
-            android:id="@+id/statusContainer"
+        <TextView
+            android:id="@+id/statusText"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginBottom="14dp"
             android:background="@drawable/bg_error_orange"
-            android:gravity="center"
-            android:orientation="horizontal"
+            android:gravity="center_vertical"
             android:paddingHorizontal="16dp"
-            android:paddingVertical="8dp">
+            android:paddingVertical="8dp"
+            android:text="@string/perms_status_setup_required"
+            android:textColor="@color/accent_orange"
+            android:textSize="13sp" />
 
-            <TextView
-                android:id="@+id/statusText"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="Setup required — Grant permissions below"
-                android:textColor="@color/accent_orange"
-                android:textSize="13sp" />
-        </LinearLayout>
-
-        <!-- Permission rows -->
+        <!-- Permission rows (always visible for transparency & diagnostics) -->
         <LinearLayout
             android:id="@+id/permissionSection"
             android:layout_width="match_parent"
@@ -44,9 +36,9 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginBottom="10dp"
-                android:paddingHorizontal="4dp"
                 android:fontFamily="sans-serif-medium"
-                android:text="Required Permissions"
+                android:paddingHorizontal="4dp"
+                android:text="@string/perms_section_title"
                 android:textColor="@color/text_primary"
                 android:textSize="15sp" />
 
@@ -56,13 +48,13 @@
                     android:id="@+id/checkUsageAccess"
                     style="@style/PermissionCheck" />
                 <LinearLayout style="@style/PermissionInfo">
-                    <TextView style="@style/PermissionTitle" android:text="Usage Access" />
-                    <TextView style="@style/PermissionDesc" android:text="Detect which app is in foreground" />
+                    <TextView style="@style/PermissionTitle" android:text="@string/perms_usage_title" />
+                    <TextView style="@style/PermissionDesc" android:text="@string/perms_usage_desc" />
                 </LinearLayout>
                 <TextView
                     android:id="@+id/btnUsageAccess"
                     style="@style/PermissionButton"
-                    android:text="GRANT" />
+                    android:text="@string/perms_btn_grant" />
             </LinearLayout>
 
             <!-- Accessibility -->
@@ -71,13 +63,13 @@
                     android:id="@+id/checkAccessibility"
                     style="@style/PermissionCheck" />
                 <LinearLayout style="@style/PermissionInfo">
-                    <TextView style="@style/PermissionTitle" android:text="Accessibility Service" />
-                    <TextView style="@style/PermissionDesc" android:text="Instantly detect app switches" />
+                    <TextView style="@style/PermissionTitle" android:text="@string/perms_accessibility_title" />
+                    <TextView style="@style/PermissionDesc" android:text="@string/perms_accessibility_desc" />
                 </LinearLayout>
                 <TextView
                     android:id="@+id/btnAccessibility"
                     style="@style/PermissionButton"
-                    android:text="GRANT" />
+                    android:text="@string/perms_btn_grant" />
             </LinearLayout>
 
             <!-- Display Over Apps -->
@@ -86,13 +78,13 @@
                     android:id="@+id/checkOverlay"
                     style="@style/PermissionCheck" />
                 <LinearLayout style="@style/PermissionInfo">
-                    <TextView style="@style/PermissionTitle" android:text="Display Over Apps" />
-                    <TextView style="@style/PermissionDesc" android:text="Show lock screen over other apps" />
+                    <TextView style="@style/PermissionTitle" android:text="@string/perms_overlay_title" />
+                    <TextView style="@style/PermissionDesc" android:text="@string/perms_overlay_desc" />
                 </LinearLayout>
                 <TextView
                     android:id="@+id/btnOverlay"
                     style="@style/PermissionButton"
-                    android:text="GRANT" />
+                    android:text="@string/perms_btn_grant" />
             </LinearLayout>
 
             <!-- Device Admin -->
@@ -101,13 +93,13 @@
                     android:id="@+id/checkDeviceAdmin"
                     style="@style/PermissionCheck" />
                 <LinearLayout style="@style/PermissionInfo">
-                    <TextView style="@style/PermissionTitle" android:text="Device Admin" />
-                    <TextView style="@style/PermissionDesc" android:text="Prevent unauthorized uninstall" />
+                    <TextView style="@style/PermissionTitle" android:text="@string/perms_admin_title" />
+                    <TextView style="@style/PermissionDesc" android:text="@string/perms_admin_desc" />
                 </LinearLayout>
                 <TextView
                     android:id="@+id/btnDeviceAdmin"
                     style="@style/PermissionButton"
-                    android:text="GRANT" />
+                    android:text="@string/perms_btn_grant" />
             </LinearLayout>
 
             <!-- Battery Optimization -->
@@ -116,13 +108,13 @@
                     android:id="@+id/checkBattery"
                     style="@style/PermissionCheck" />
                 <LinearLayout style="@style/PermissionInfo">
-                    <TextView style="@style/PermissionTitle" android:text="Battery Optimization" />
-                    <TextView style="@style/PermissionDesc" android:text="Keep protection running reliably" />
+                    <TextView style="@style/PermissionTitle" android:text="@string/perms_battery_title" />
+                    <TextView style="@style/PermissionDesc" android:text="@string/perms_battery_desc" />
                 </LinearLayout>
                 <TextView
                     android:id="@+id/btnBattery"
                     style="@style/PermissionButton"
-                    android:text="GRANT" />
+                    android:text="@string/perms_btn_grant" />
             </LinearLayout>
 
             <!-- Notifications (Android 13+, starts hidden) -->
@@ -134,16 +126,16 @@
                     android:id="@+id/checkNotification"
                     style="@style/PermissionCheck" />
                 <LinearLayout style="@style/PermissionInfo">
-                    <TextView style="@style/PermissionTitle" android:text="Notifications" />
-                    <TextView style="@style/PermissionDesc" android:text="Show service notification" />
+                    <TextView style="@style/PermissionTitle" android:text="@string/perms_notification_title" />
+                    <TextView style="@style/PermissionDesc" android:text="@string/perms_notification_desc" />
                 </LinearLayout>
                 <TextView
                     android:id="@+id/btnNotification"
                     style="@style/PermissionButton"
-                    android:text="GRANT" />
+                    android:text="@string/perms_btn_grant" />
             </LinearLayout>
 
-            <!-- Sideloaded Restricted Settings hint (Android 13-17 / One UI) -->
+            <!-- Sideloaded Restricted Settings hint (Android 13+) -->
             <LinearLayout
                 android:id="@+id/restrictedSettingsBanner"
                 android:layout_width="match_parent"
@@ -160,7 +152,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:fontFamily="sans-serif-medium"
-                    android:text="Accessibility greyed out on Samsung / Android 13+?"
+                    android:text="@string/perms_restricted_title"
                     android:textColor="@color/accent_orange"
                     android:textSize="13sp" />
 
@@ -168,7 +160,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="4dp"
-                    android:text="Tap here to open App Info, tap the top-right ⋮ menu, and select &quot;Allow restricted settings&quot;."
+                    android:text="@string/perms_restricted_desc"
                     android:textColor="@color/text_secondary"
                     android:textSize="11sp" />
             </LinearLayout>

@@ -33,7 +33,7 @@
         <item name="android:src">@drawable/ic_check_circle</item>
         <item name="android:layout_marginEnd">10dp</item>
         <item name="android:visibility">gone</item>
-        <item name="android:contentDescription">Granted</item>
+        <item name="android:contentDescription">@string/cd_permission_granted</string>
     </style>
 
     <!-- Permission info column (name + description) -->
@@ -62,7 +62,8 @@
     <!-- Grant button for permissions -->
     <style name="PermissionButton">
         <item name="android:layout_width">wrap_content</item>
-        <item name="android:layout_height">36dp</item>
+        <item name="android:layout_height">40dp</item>
+        <item name="android:minWidth">68dp</item>
         <item name="android:background">@drawable/bg_permission_button</item>
         <item name="android:textColor">@color/primary</item>
         <item name="android:textSize">12sp</item>
@@ -73,7 +74,16 @@
         <item name="android:focusable">true</item>
     </style>
 
-    <!-- (Unused switch theme removed) -->
-
+    <!-- Segmented glass pill option -->
+    <style name="SegmentedOption">
+        <item name="android:layout_width">0dp</item>
+        <item name="android:layout_height">36dp</item>
+        <item name="android:layout_weight">1</item>
+        <item name="android:gravity">center</item>
+        <item name="android:textSize">12sp</item>
+        <item name="android:fontFamily">sans-serif-medium</item>
+        <item name="android:clickable">true</item>
+        <item name="android:focusable">true</item>
+    </style>
 
 </resources>

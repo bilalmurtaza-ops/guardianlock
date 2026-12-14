@@ -1,6 +1,140 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">GuardianLock</string>
+
+    <!-- System Descriptions & Notifications -->
     <string name="accessibility_service_description">GuardianLock uses this service to detect when locked apps are opened and display the lock screen. This service does not collect or share any data.</string>
     <string name="device_admin_description">Enabling device admin prevents GuardianLock from being uninstalled without your permission, keeping your app locks secure.</string>
+    <string name="device_admin_enabled_toast">GuardianLock uninstall protection enabled</string>
+    <string name="device_admin_disabled_toast">GuardianLock uninstall protection disabled</string>
+    <string name="device_admin_disable_warning">Disabling will remove uninstall protection. Your locked apps will no longer be protected.</string>
+    <string name="notification_channel_name">App Lock Service</string>
+    <string name="notification_channel_description">Keeps GuardianLock running to protect your apps</string>
+    <string name="notification_title_active">GuardianLock Active</string>
+    <string name="notification_title_fallback">GuardianLock Fallback Active</string>
+    <string name="notification_title_paused">GuardianLock Paused</string>
+    <string name="notification_text_no_apps">No apps selected to lock</string>
+    <string name="notification_text_fallback">Using Usage Access monitor — tap to re-enable Accessibility</string>
+    <string name="notification_text_paused">Protection paused — tap to restore required permissions</string>
+    <plurals name="notification_text_protecting">
+        <item quantity="one">Protecting %d app</item>
+        <item quantity="other">Protecting %d apps</item>
+    </plurals>
+
+    <!-- Tabs & Shared UI -->
+    <string name="tab_apps">Apps</string>
+    <string name="tab_perms">Perms</string>
+    <string name="tab_auth">Auth</string>
+    <string name="fallback_locked_app">Locked App</string>
+    <string name="pin_dot_0">0</string>
+    <string name="pin_dot_1">1</string>
+    <string name="pin_dot_2">2</string>
+    <string name="pin_dot_3">3</string>
+    <string name="pin_dot_4">4</string>
+    <string name="pin_dot_5">5</string>
+    <string name="pin_dot_6">6</string>
+    <string name="pin_dot_7">7</string>
+    <string name="pin_dot_8">8</string>
+    <string name="pin_dot_9">9</string>
+
+    <!-- Content Descriptions & Accessibility -->
+    <string name="cd_app_shield">GuardianLock shield</string>
+    <string name="cd_app_icon">Application icon</string>
+    <string name="cd_delete_digit">Delete digit</string>
+    <string name="cd_clear_search">Clear search</string>
+    <string name="cd_permission_granted">Permission granted</string>
+    <string name="cd_pin_dots_progress">%1$d of %2$d PIN digits entered</string>
+
+    <!-- PIN Setup & Lock Screen -->
+    <string name="pin_setup_create_title">Create PIN</string>
+    <string name="pin_setup_create_subtitle">Set a %1$d-digit PIN to protect your apps</string>
+    <string name="pin_setup_confirm_title">Confirm PIN</string>
+    <string name="pin_setup_confirm_subtitle">Enter the same %1$d-digit PIN again</string>
+    <string name="pin_setup_verify_title">Enter PIN</string>
+    <string name="pin_setup_verify_subtitle">Enter your PIN to continue</string>
+    <string name="pin_length_4_digits">4 Digits</string>
+    <string name="pin_length_6_digits">6 Digits</string>
+    <string name="pin_setup_mismatch_error">PINs do not match. Try again</string>
+    <string name="pin_setup_save_error">Unable to encrypt PIN securely. Please retry.</string>
+    <string name="pin_setup_weak_warning">Note: simple PINs are easier to guess</string>
+    <string name="storage_reset_notice">Security storage was re-initialized after a device keystore reset. Please set a new PIN and re-select apps.</string>
+    <string name="lock_screen_subtitle">Enter PIN to unlock</string>
+    <string name="pin_hint_masked">••••</string>
+
+    <!-- Lockout & Verification Errors -->
+    <plurals name="pin_wrong_attempts_remaining">
+        <item quantity="one">Wrong PIN. %d attempt remaining</item>
+        <item quantity="other">Wrong PIN. %d attempts remaining</item>
+    </plurals>
+    <string name="pin_lockout_countdown">Too many attempts. Try again in %1$s</string>
+    <string name="pin_duration_seconds">%1$ds</string>
+    <string name="pin_duration_minutes">%1$dm %2$02ds</string>
+
+    <!-- Apps Tab -->
+    <string name="apps_search_hint">Search apps…</string>
+    <string name="apps_section_header">Select Apps to Lock</string>
+    <string name="apps_filter_all">All</string>
+    <string name="apps_filter_locked">Locked</string>
+    <string name="apps_empty_search">No matching apps found</string>
+    <string name="apps_empty_locked">No apps locked yet</string>
+    <string name="apps_settings_tip_title">Tip: Lock Android Settings</string>
+    <string name="apps_settings_tip_desc">Prevents others from force-stopping GuardianLock or disabling permissions.</string>
+    <string name="apps_settings_tip_action">LOCK</string>
+    <plurals name="apps_locked_count">
+        <item quantity="one">%d app locked</item>
+        <item quantity="other">%d apps locked</item>
+    </plurals>
+
+    <!-- Permissions Tab -->
+    <string name="perms_status_all_granted">All permissions granted — Protection active</string>
+    <string name="perms_status_accessibility_stopped">Accessibility stopped — Fallback active if Usage Access is on</string>
+    <string name="perms_status_setup_required">Setup required — Grant permissions below</string>
+    <string name="perms_section_title">Required Permissions</string>
+    <string name="perms_btn_grant">GRANT</string>
+    <string name="perms_btn_granted">ACTIVE</string>
+    <string name="perms_usage_title">Usage Access</string>
+    <string name="perms_usage_desc">Detect foreground apps as an automatic fallback</string>
+    <string name="perms_accessibility_title">Accessibility Service</string>
+    <string name="perms_accessibility_desc">Instantly detect app switches with minimal latency</string>
+    <string name="perms_overlay_title">Display Over Apps</string>
+    <string name="perms_overlay_desc">Show lock overlay instantaneously over locked apps</string>
+    <string name="perms_admin_title">Device Admin</string>
+    <string name="perms_admin_desc">Prevent unauthorized uninstallation</string>
+    <string name="perms_battery_title">Battery Optimization</string>
+    <string name="perms_battery_desc">Keep background monitoring reliable across OEMs</string>
+    <string name="perms_notification_title">Notifications</string>
+    <string name="perms_notification_desc">Display persistent service health indicator</string>
+    <string name="perms_restricted_title">Accessibility greyed out on Android 13+?</string>
+    <string name="perms_restricted_desc">Tap here to open App Info, open the top-right ⋮ menu, and select “Allow restricted settings”.</string>
+
+    <!-- Auth Tab -->
+    <string name="auth_section_security">Security</string>
+    <string name="auth_change_pin_title">Change PIN</string>
+    <string name="auth_change_pin_desc">Verify your current PIN to choose a new 4 or 6-digit PIN</string>
+    <string name="auth_current_pin_label">Current PIN</string>
+    <string name="auth_new_pin_length_label">New PIN Length</string>
+    <string name="auth_new_pin_label">New PIN</string>
+    <string name="auth_confirm_pin_label">Confirm New PIN</string>
+    <string name="auth_btn_save_pin">SAVE NEW PIN</string>
+    <string name="auth_verifying">Verifying…</string>
+    <string name="auth_pin_changed">PIN changed successfully</string>
+    <string name="auth_err_current_length">Enter your current %1$d-digit PIN</string>
+    <string name="auth_err_new_length">New PIN must be %1$d digits</string>
+    <string name="auth_err_digits_only">PIN may only contain digits 0–9</string>
+    <string name="auth_err_mismatch">New PINs do not match</string>
+    <string name="auth_err_same_as_current">New PIN must differ from current PIN</string>
+    <string name="auth_err_wrong_current">Current PIN is incorrect (%1$d left)</string>
+    <string name="auth_err_save_failed">Failed to update PIN securely. Try again.</string>
+
+    <string name="auth_section_preferences">Preferences</string>
+    <string name="auth_relock_title">Auto-Relock Timing</string>
+    <string name="auth_relock_desc">Choose when unlocked apps lock again after switching away (always locks on screen off)</string>
+    <string name="auth_relock_immediate">Instant</string>
+    <string name="auth_relock_15s">15s</string>
+    <string name="auth_relock_60s">1m</string>
+    <string name="auth_relock_screen_off">Screen Off</string>
+    <string name="auth_wink_title">Unlock Animation</string>
+    <string name="auth_wink_desc">Show wink animation on successful unlock</string>
+    <string name="auth_haptic_title">Haptic Feedback</string>
+    <string name="auth_haptic_desc">Vibrate on keypad taps and wrong PIN</string>
 </resources>
