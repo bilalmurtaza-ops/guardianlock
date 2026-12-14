@@ -20,6 +20,7 @@ import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -42,8 +43,10 @@ class SecureConfigStoreTest {
         private var key: SecretKey = generateKey()
         private val random = SecureRandom()
         var resetCount = 0
+        var encryptCalls = 0
 
         override fun encrypt(plaintext: ByteArray, associatedData: ByteArray): ByteArray {
+            encryptCalls++
             val iv = ByteArray(12).also { random.nextBytes(it) }
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(128, iv))
@@ -195,5 +198,34 @@ class SecureConfigStoreTest {
         repeat(5) { manager.recordFailedAttempt() }
         assertTrue(manager.isLockedOut())
         assertEquals(5, store.readLockoutState().failedAttempts)
+    }
+
+    @Test
+    fun `differential persistence encrypts only dirty fields and coalesces no-ops`() = runTest {
+        val ds = createDataStore("differential")
+        val cipher = JvmAesGcmCipher()
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val store = SecureConfigStore(ds, cipher, ioDispatcher = dispatcher)
+
+        store.savePin("4829")
+        testScheduler.advanceUntilIdle()
+        val baselineEncrypts = cipher.encryptCalls
+        assertEquals(7, baselineEncrypts)
+
+        // Single field edit must encrypt only 1 key (not all 7)
+        store.setRelockPolicy(RelockPolicy.GRACE_30_SECONDS)
+        testScheduler.advanceUntilIdle()
+        assertEquals(baselineEncrypts + 1, cipher.encryptCalls)
+
+        // Setting the exact same value is a no-op (0 extra encrypts)
+        store.setRelockPolicy(RelockPolicy.GRACE_30_SECONDS)
+        testScheduler.advanceUntilIdle()
+        assertEquals(baselineEncrypts + 1, cipher.encryptCalls)
+
+        // Burst toggling multiple apps before scheduler drains coalesces locked_apps into 1 encrypt
+        store.addLockedApp("com.instagram.android")
+        store.addLockedApp("com.whatsapp")
+        testScheduler.advanceUntilIdle()
+        assertEquals(baselineEncrypts + 2, cipher.encryptCalls)
     }
 }

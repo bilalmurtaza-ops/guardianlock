@@ -17,29 +17,35 @@ class ElasticTouchListener(
     private val onDown: (() -> Unit)? = null,
 ) : View.OnTouchListener {
 
+    private companion object {
+        val PRESS_INTERPOLATOR = DecelerateInterpolator(2f)
+        val SPRING_BACK_INTERPOLATOR = OvershootInterpolator(3.2f)
+    }
+
     private var startX = 0f
     private var startY = 0f
+    private var cachedMaxTranslationPx = 0f
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouch(v: View, event: MotionEvent): Boolean {
         if (!v.isEnabled) return false
 
-        val maxTranslation = maxTranslationDp * v.resources.displayMetrics.density
-
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 startX = event.rawX
                 startY = event.rawY
+                cachedMaxTranslationPx = maxTranslationDp * v.resources.displayMetrics.density
                 onDown?.invoke()
                 v.animate().cancel()
                 v.animate()
                     .scaleX(scaleDown)
                     .scaleY(scaleDown)
                     .setDuration(130)
-                    .setInterpolator(DecelerateInterpolator(2f))
+                    .setInterpolator(PRESS_INTERPOLATOR)
                     .start()
             }
             MotionEvent.ACTION_MOVE -> {
+                val maxTranslation = cachedMaxTranslationPx
                 val dx = ((event.rawX - startX) * 0.25f).coerceIn(-maxTranslation, maxTranslation)
                 val dy = ((event.rawY - startY) * 0.25f).coerceIn(-maxTranslation, maxTranslation)
                 v.translationX = dx
@@ -65,7 +71,7 @@ class ElasticTouchListener(
             .translationX(0f)
             .translationY(0f)
             .setDuration(420)
-            .setInterpolator(OvershootInterpolator(3.2f))
+            .setInterpolator(SPRING_BACK_INTERPOLATOR)
             .start()
     }
 }

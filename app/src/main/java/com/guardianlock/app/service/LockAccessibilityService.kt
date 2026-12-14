@@ -32,6 +32,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -43,6 +45,8 @@ class LockAccessibilityService : AccessibilityService() {
         private const val EVENT_SUPPRESS_POLL_WINDOW_MS = 150L
         private const val POST_UNLOCK_RECHECK_DELAY_MS = 150L
         private const val USAGE_LOOKBACK_MS = 3_000L
+        private const val USAGE_PERM_CHECK_TTL_MS = 60_000L
+        private const val SETTINGS_PACKAGE = "com.android.settings"
 
         private val _isRunningFlow = MutableStateFlow(false)
         val isRunningFlow: StateFlow<Boolean> = _isRunningFlow.asStateFlow()
@@ -58,14 +62,25 @@ class LockAccessibilityService : AccessibilityService() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private lateinit var overlayController: LockOverlayController
     private val sessionEngine = ForegroundSessionEngine()
+    private val reusableBoundsRect = Rect()
 
     private var windowManager: WindowManager? = null
     private var powerManager: PowerManager? = null
     private var keyguardManager: KeyguardManager? = null
     private var pollingJob: Job? = null
+    private var configObserveJob: Job? = null
     private var pendingLauncherLockJob: Job? = null
     private var postUnlockRecheckJob: Job? = null
     private var receiversRegistered = false
+
+    @Volatile
+    private var cachedScreenAreaPx = 1f
+
+    @Volatile
+    private var cachedHasUsagePermission = false
+
+    @Volatile
+    private var lastUsagePermCheckMs = 0L
 
     @Volatile
     private var lastAccessibilityEventAtMs = 0L
@@ -86,6 +101,8 @@ class LockAccessibilityService : AccessibilityService() {
             when (intent?.action) {
                 Intent.ACTION_SCREEN_OFF -> {
                     UnlockTracker.isScreenOn = false
+                    pollingJob?.cancel()
+                    pollingJob = null
                     pendingLauncherLockJob?.cancel()
                     pendingLauncherLockJob = null
                     postUnlockRecheckJob?.cancel()
@@ -98,11 +115,18 @@ class LockAccessibilityService : AccessibilityService() {
                 }
                 Intent.ACTION_USER_PRESENT -> {
                     UnlockTracker.isScreenOn = true
+                    lastUsagePermCheckMs = 0L
+                    if (::roleResolver.isInitialized) {
+                        roleResolver.invalidate()
+                    }
+                    syncPollingState()
                     checkVisibleWindowsNow()
                     schedulePostUnlockRecheck()
                 }
                 Intent.ACTION_SCREEN_ON -> {
                     UnlockTracker.isScreenOn = true
+                    lastUsagePermCheckMs = 0L
+                    syncPollingState()
                     if (keyguardManager?.isKeyguardLocked == false) {
                         checkVisibleWindowsNow()
                     }
@@ -140,10 +164,11 @@ class LockAccessibilityService : AccessibilityService() {
         _isRunningFlow.value = true
 
         prefManager = PreferenceManager.getInstance(this)
-        roleResolver = CachedSystemRoleResolver(this)
+        roleResolver = CachedSystemRoleResolver(this, scope = serviceScope)
         windowManager = getSystemService(WindowManager::class.java)
         powerManager = getSystemService(PowerManager::class.java)
         keyguardManager = getSystemService(KeyguardManager::class.java)
+        cachedScreenAreaPx = resolveScreenAreaPx()
         UnlockTracker.isScreenOn = powerManager?.isInteractive ?: true
 
         overlayController = LockOverlayController(
@@ -158,6 +183,7 @@ class LockAccessibilityService : AccessibilityService() {
 
         serviceScope.launch(Dispatchers.IO) {
             try {
+                roleResolver.prewarm()
                 prefManager.prewarm()
                 AppMetadataCache.prewarm(this@LockAccessibilityService, prefManager.getLockedApps())
             } catch (_: Exception) {
@@ -165,11 +191,12 @@ class LockAccessibilityService : AccessibilityService() {
         }
 
         ensureForegroundServiceRunning()
-        startPolling()
+        observePollingPreconditions()
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        cachedScreenAreaPx = resolveScreenAreaPx()
         if (::overlayController.isInitialized) {
             overlayController.onConfigurationChanged()
         }
@@ -188,6 +215,8 @@ class LockAccessibilityService : AccessibilityService() {
     private fun teardown() {
         isRunning = false
         _isRunningFlow.value = false
+        configObserveJob?.cancel()
+        configObserveJob = null
         pollingJob?.cancel()
         pollingJob = null
         pendingLauncherLockJob?.cancel()
@@ -254,16 +283,56 @@ class LockAccessibilityService : AccessibilityService() {
     private fun currentRolePackages(nowMs: Long = SystemClock.elapsedRealtime()): SystemRolePackages =
         if (::roleResolver.isInitialized) roleResolver.get(nowMs) else SystemRolePackages.EMPTY
 
+    private fun observePollingPreconditions() {
+        configObserveJob?.cancel()
+        configObserveJob = serviceScope.launch {
+            prefManager.configFlow
+                .map { it.lockedApps.isNotEmpty() }
+                .distinctUntilChanged()
+                .collect { syncPollingState() }
+        }
+    }
+
+    private fun syncPollingState() {
+        if (!isRunning || !::prefManager.isInitialized) return
+        val shouldPoll = UnlockTracker.isScreenOn && prefManager.getLockedApps().isNotEmpty()
+        if (shouldPoll) {
+            if (pollingJob?.isActive != true) {
+                startPolling()
+            }
+        } else {
+            pollingJob?.cancel()
+            pollingJob = null
+        }
+    }
+
+    private fun hasUsageStatsPermissionCached(nowMs: Long): Boolean {
+        if (lastUsagePermCheckMs == 0L || (nowMs - lastUsagePermCheckMs) >= USAGE_PERM_CHECK_TTL_MS) {
+            cachedHasUsagePermission = PermissionChecker.hasUsageStatsPermission(this)
+            lastUsagePermCheckMs = nowMs
+        }
+        return cachedHasUsagePermission
+    }
+
     // ── Accessibility event path ─────────────────────────────────────────
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null || !isRunning || !::prefManager.isInitialized) return
+        if (!UnlockTracker.isScreenOn && powerManager?.isInteractive == false) return
 
-        val nowMs = SystemClock.elapsedRealtime()
-        lastAccessibilityEventAtMs = nowMs
-
-        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+        val eventType = event.eventType
+        if (eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             val pkg = event.packageName?.toString() ?: return
+            if (pkg == this.packageName) return
+            if (pkg == SETTINGS_PACKAGE) {
+                lastUsagePermCheckMs = 0L
+                roleResolver.invalidate()
+            }
+            val lockedApps = prefManager.getLockedApps()
+            if (lockedApps.isEmpty() && currentActiveLockPackage() == null) return
+
+            val nowMs = SystemClock.elapsedRealtime()
+            lastAccessibilityEventAtMs = nowMs
             val cls = event.className?.toString()
             val roles = currentRolePackages(nowMs)
             val snapshot = inspectWindows(roles)
@@ -276,7 +345,7 @@ class LockAccessibilityService : AccessibilityService() {
                 nowMs = nowMs,
                 selfPackage = this.packageName,
                 launcherPackages = roles.launchers,
-                lockedApps = prefManager.getLockedApps(),
+                lockedApps = lockedApps,
                 currentlyShowingOverlayPackage = currentActiveLockPackage(),
                 imePackages = roles.imes,
                 relockPolicy = prefManager.relockPolicy,
@@ -284,7 +353,9 @@ class LockAccessibilityService : AccessibilityService() {
                 pipAppPackages = snapshot.pipAppPackages,
             )
             executeAction(action)
-        } else if (event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
+        } else if (eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
+            if (prefManager.getLockedApps().isEmpty() && currentActiveLockPackage() == null) return
+            lastAccessibilityEventAtMs = SystemClock.elapsedRealtime()
             checkVisibleWindowsNow()
         }
     }
@@ -312,11 +383,17 @@ class LockAccessibilityService : AccessibilityService() {
             )
         }
 
-        val screenArea = resolveScreenAreaPx()
-        val rect = Rect()
+        val screenArea = cachedScreenAreaPx
         val descriptors = ArrayList<WindowSnapshotBuilder.WindowDescriptor>(windowList.size)
 
         for (win in windowList) {
+            val winType = win.type
+            if (winType == AccessibilityWindowInfo.TYPE_INPUT_METHOD ||
+                winType == AccessibilityWindowInfo.TYPE_SPLIT_SCREEN_DIVIDER
+            ) {
+                continue
+            }
+
             var root: AccessibilityNodeInfo? = null
             val pkg = try {
                 root = win.root
@@ -328,22 +405,22 @@ class LockAccessibilityService : AccessibilityService() {
             } ?: continue
 
             try {
-                win.getBoundsInScreen(rect)
+                win.getBoundsInScreen(reusableBoundsRect)
             } catch (_: Exception) {
-                rect.setEmpty()
+                reusableBoundsRect.setEmpty()
             }
-            val areaRatio = if (rect.isEmpty) {
+            val areaRatio = if (reusableBoundsRect.isEmpty) {
                 1f
             } else {
-                val w = rect.width().coerceAtLeast(0).toFloat()
-                val h = rect.height().coerceAtLeast(0).toFloat()
+                val w = reusableBoundsRect.width().coerceAtLeast(0).toFloat()
+                val h = reusableBoundsRect.height().coerceAtLeast(0).toFloat()
                 ((w * h) / screenArea).coerceIn(0f, 1f)
             }
 
             descriptors.add(
                 WindowSnapshotBuilder.WindowDescriptor(
                     packageName = pkg,
-                    type = mapWindowType(win.type),
+                    type = mapWindowType(winType),
                     isActive = win.isActive,
                     isFocused = win.isFocused,
                     isInPip = win.isInPictureInPictureMode,
@@ -503,12 +580,18 @@ class LockAccessibilityService : AccessibilityService() {
             val reusableEvent = UsageEvents.Event()
             val targetEventType = activityResumedEventType
 
-            while (isActive) {
+            while (isActive && UnlockTracker.isScreenOn) {
                 delay(USAGE_POLL_INTERVAL_MS)
-                if (!UnlockTracker.isScreenOn) continue
-                if (prefManager.getLockedApps().isEmpty()) continue
+                if (!UnlockTracker.isScreenOn) break
+                val lockedApps = prefManager.getLockedApps()
+                if (lockedApps.isEmpty()) break
                 if (overlayController.isShowing || LockScreenActivity.activeLockedPackage != null) continue
-                if (sessionEngine.isTransientOverlayActive(SystemClock.elapsedRealtime())) continue
+                val elapsedBeforeQuery = SystemClock.elapsedRealtime()
+                if (sessionEngine.isTransientOverlayActive(elapsedBeforeQuery)) continue
+                if (elapsedBeforeQuery - lastAccessibilityEventAtMs < EVENT_SUPPRESS_POLL_WINDOW_MS) {
+                    continue
+                }
+                if (!hasUsageStatsPermissionCached(elapsedBeforeQuery)) continue
 
                 val now = System.currentTimeMillis()
                 if (lastProcessedUsageEventTs > now) {
@@ -537,11 +620,6 @@ class LockAccessibilityService : AccessibilityService() {
 
                 lastProcessedUsageEventTs = latestTs
                 val pkg = topPkg ?: continue
-
-                val elapsedNow = SystemClock.elapsedRealtime()
-                if (elapsedNow - lastAccessibilityEventAtMs < EVENT_SUPPRESS_POLL_WINDOW_MS) {
-                    continue
-                }
 
                 withContext(Dispatchers.Main.immediate) {
                     val mainNowMs = SystemClock.elapsedRealtime()

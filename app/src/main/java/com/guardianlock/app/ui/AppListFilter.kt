@@ -12,18 +12,18 @@ object AppListFilter {
         query: String,
         lockedOnly: Boolean,
     ): List<AppInfo> {
-        val normalized = query.trim().lowercase()
+        val normalized = query.trim()
         return apps
             .asSequence()
             .filter { !lockedOnly || it.isLocked }
             .filter {
                 normalized.isEmpty() ||
-                    it.appName.lowercase().contains(normalized) ||
-                    it.packageName.lowercase().contains(normalized)
+                    it.appName.contains(normalized, ignoreCase = true) ||
+                    it.packageName.contains(normalized, ignoreCase = true)
             }
             .sortedWith(
                 compareByDescending<AppInfo> { it.isLocked }
-                    .thenBy { it.appName.lowercase() },
+                    .thenBy(String.CASE_INSENSITIVE_ORDER) { it.appName },
             )
             .toList()
     }

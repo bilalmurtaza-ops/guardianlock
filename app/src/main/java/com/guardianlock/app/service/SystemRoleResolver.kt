@@ -1,6 +1,7 @@
 package com.guardianlock.app.service
 
 import android.content.ComponentName
+import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -10,6 +11,10 @@ import android.provider.Settings
 import android.telecom.TelecomManager
 import android.view.autofill.AutofillManager
 import android.view.inputmethod.InputMethodManager
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 /**
  * Resolves active OS roles (launchers, IMEs, voice assistants, autofill services,
@@ -98,7 +103,7 @@ object SystemRoleResolver {
     }
 
     private fun safeSecureString(
-        contentResolver: android.content.ContentResolver,
+        contentResolver: ContentResolver,
         key: String,
     ): String? = try {
         Settings.Secure.getString(contentResolver, key)
@@ -115,18 +120,20 @@ object SystemRoleResolver {
 }
 
 /**
- * Thread-safe caching wrapper around [SystemRoleResolver] with a short TTL so user changes
- * to Default Assistant / Autofill / Dialer take effect quickly without per-eventBinder overhead.
+ * Thread-safe caching wrapper around [SystemRoleResolver] with a 5-minute TTL and
+ * non-blocking off-main-thread refresh so hot event paths never stall on Binder IPC.
  */
 class CachedSystemRoleResolver(
     private val context: Context,
     private val ttlMs: Long = DEFAULT_TTL_MS,
+    private val scope: CoroutineScope? = null,
 ) {
     companion object {
-        const val DEFAULT_TTL_MS = 30_000L
+        const val DEFAULT_TTL_MS = 300_000L
     }
 
     private val lock = Any()
+    private val refreshing = AtomicBoolean(false)
 
     @Volatile
     private var cached: SystemRolePackages? = null
@@ -134,10 +141,20 @@ class CachedSystemRoleResolver(
     @Volatile
     private var lastResolvedElapsedMs = 0L
 
+    fun prewarm() {
+        if (scope == null) return
+        triggerAsyncRefresh(SystemClock.elapsedRealtime())
+    }
+
     fun get(nowElapsedMs: Long = SystemClock.elapsedRealtime()): SystemRolePackages {
         val current = cached
-        if (current != null && (nowElapsedMs - lastResolvedElapsedMs) < ttlMs) {
-            return current
+        if (current != null) {
+            if ((nowElapsedMs - lastResolvedElapsedMs) >= ttlMs && scope != null) {
+                triggerAsyncRefresh(nowElapsedMs)
+            }
+            if ((nowElapsedMs - lastResolvedElapsedMs) < ttlMs || scope != null) {
+                return current
+            }
         }
         return synchronized(lock) {
             val recheck = cached
@@ -153,8 +170,25 @@ class CachedSystemRoleResolver(
     }
 
     fun invalidate() {
-        synchronized(lock) {
-            lastResolvedElapsedMs = 0L
+        lastResolvedElapsedMs = 0L
+        if (scope != null && cached != null) {
+            triggerAsyncRefresh(SystemClock.elapsedRealtime())
+        }
+    }
+
+    private fun triggerAsyncRefresh(requestedElapsedMs: Long) {
+        val targetScope = scope ?: return
+        if (!refreshing.compareAndSet(false, true)) return
+        targetScope.launch(Dispatchers.IO) {
+            try {
+                val resolved = SystemRoleResolver.resolve(context)
+                synchronized(lock) {
+                    cached = resolved
+                    lastResolvedElapsedMs = maxOf(requestedElapsedMs, SystemClock.elapsedRealtime())
+                }
+            } finally {
+                refreshing.set(false)
+            }
         }
     }
 }

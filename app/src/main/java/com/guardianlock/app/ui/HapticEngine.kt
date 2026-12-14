@@ -13,39 +13,60 @@ import android.os.VibratorManager
  */
 object HapticEngine {
 
-    fun keyTap(context: Context) {
-        val effect = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            VibrationEffect.createPredefined(VibrationEffect.EFFECT_CLICK)
+    private val KEY_TAP_EFFECT: VibrationEffect = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        VibrationEffect.createPredefined(VibrationEffect.EFFECT_CLICK)
+    } else {
+        VibrationEffect.createOneShot(12, 220)
+    }
+
+    private val DELETE_TAP_EFFECT: VibrationEffect = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        VibrationEffect.createPredefined(VibrationEffect.EFFECT_HEAVY_CLICK)
+    } else {
+        VibrationEffect.createOneShot(20, 255)
+    }
+
+    private val ERROR_EFFECT: VibrationEffect = VibrationEffect.createWaveform(
+        longArrayOf(0, 38, 60, 38, 60, 38),
+        intArrayOf(0, 230, 0, 230, 0, 230),
+        -1,
+    )
+
+    private val TOUCH_ATTRIBUTES: VibrationAttributes? =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            VibrationAttributes.Builder()
+                .setUsage(VibrationAttributes.USAGE_TOUCH)
+                .build()
         } else {
-            VibrationEffect.createOneShot(12, 220)
+            null
         }
-        vibrate(context, effect)
+
+    @Volatile
+    private var vibratorResolved = false
+
+    @Volatile
+    private var cachedVibrator: Vibrator? = null
+
+    @Volatile
+    private var cachedHasVibrator = false
+
+    fun keyTap(context: Context) {
+        vibrate(context, KEY_TAP_EFFECT)
     }
 
     fun deleteTap(context: Context) {
-        val effect = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            VibrationEffect.createPredefined(VibrationEffect.EFFECT_HEAVY_CLICK)
-        } else {
-            VibrationEffect.createOneShot(20, 255)
-        }
-        vibrate(context, effect)
+        vibrate(context, DELETE_TAP_EFFECT)
     }
 
     fun error(context: Context) {
-        val timings = longArrayOf(0, 38, 60, 38, 60, 38)
-        val amplitudes = intArrayOf(0, 230, 0, 230, 0, 230)
-        vibrate(context, VibrationEffect.createWaveform(timings, amplitudes, -1))
+        vibrate(context, ERROR_EFFECT)
     }
 
     private fun vibrate(context: Context, effect: VibrationEffect) {
-        val vib = getVibrator(context) ?: return
-        if (!vib.hasVibrator()) return
+        val vib = resolveVibrator(context) ?: return
+        if (!cachedHasVibrator) return
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                val attrs = VibrationAttributes.Builder()
-                    .setUsage(VibrationAttributes.USAGE_TOUCH)
-                    .build()
-                vib.vibrate(effect, attrs)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && TOUCH_ATTRIBUTES != null) {
+                vib.vibrate(effect, TOUCH_ATTRIBUTES)
             } else {
                 @Suppress("DEPRECATION")
                 vib.vibrate(effect)
@@ -54,11 +75,23 @@ object HapticEngine {
         }
     }
 
-    private fun getVibrator(context: Context): Vibrator? =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            context.getSystemService(VibratorManager::class.java)?.defaultVibrator
-        } else {
-            @Suppress("DEPRECATION")
-            context.getSystemService(Vibrator::class.java)
+    private fun resolveVibrator(context: Context): Vibrator? {
+        if (!vibratorResolved) {
+            synchronized(this) {
+                if (!vibratorResolved) {
+                    val appCtx = context.applicationContext ?: context
+                    val vib = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        appCtx.getSystemService(VibratorManager::class.java)?.defaultVibrator
+                    } else {
+                        @Suppress("DEPRECATION")
+                        appCtx.getSystemService(Vibrator::class.java)
+                    }
+                    cachedVibrator = vib
+                    cachedHasVibrator = vib?.hasVibrator() == true
+                    vibratorResolved = true
+                }
+            }
         }
+        return cachedVibrator
+    }
 }

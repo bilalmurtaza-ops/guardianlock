@@ -53,6 +53,9 @@ class KeystoreAeadCipher(
     private val appContext = context.applicationContext
     private val keyLock = Any()
 
+    @Volatile
+    private var cachedKey: SecretKey? = null
+
     override fun encrypt(plaintext: ByteArray, associatedData: ByteArray): ByteArray {
         val secretKey = getOrCreateKey()
         val cipher = Cipher.getInstance(TRANSFORMATION)
@@ -72,24 +75,27 @@ class KeystoreAeadCipher(
     }
 
     override fun decrypt(ciphertext: ByteArray, associatedData: ByteArray): ByteArray {
-        if (ciphertext.size <= 1 + GCM_IV_LENGTH_BYTES || ciphertext[0] != ENVELOPE_VERSION) {
+        val payloadOffset = 1 + GCM_IV_LENGTH_BYTES
+        if (ciphertext.size <= payloadOffset || ciphertext[0] != ENVELOPE_VERSION) {
             throw AEADBadTagException("Unsupported or truncated ciphertext envelope")
         }
 
-        val iv = ciphertext.copyOfRange(1, 1 + GCM_IV_LENGTH_BYTES)
-        val payload = ciphertext.copyOfRange(1 + GCM_IV_LENGTH_BYTES, ciphertext.size)
-
         val secretKey = getOrCreateKey()
         val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.DECRYPT_MODE, secretKey, GCMParameterSpec(GCM_TAG_LENGTH_BITS, iv))
+        cipher.init(
+            Cipher.DECRYPT_MODE,
+            secretKey,
+            GCMParameterSpec(GCM_TAG_LENGTH_BITS, ciphertext, 1, GCM_IV_LENGTH_BYTES),
+        )
         if (associatedData.isNotEmpty()) {
             cipher.updateAAD(associatedData)
         }
-        return cipher.doFinal(payload)
+        return cipher.doFinal(ciphertext, payloadOffset, ciphertext.size - payloadOffset)
     }
 
     override fun resetKey() {
         synchronized(keyLock) {
+            cachedKey = null
             val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
             if (keyStore.containsAlias(keyAlias)) {
                 keyStore.deleteEntry(keyAlias)
@@ -97,15 +103,20 @@ class KeystoreAeadCipher(
         }
     }
 
-    private fun getOrCreateKey(): SecretKey = synchronized(keyLock) {
-        val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-        val existing = keyStore.getKey(keyAlias, null) as? SecretKey
-        if (existing != null) return@synchronized existing
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            tryGenerateStrongBoxKey()?.let { return@synchronized it }
+    private fun getOrCreateKey(): SecretKey {
+        cachedKey?.let { return it }
+        return synchronized(keyLock) {
+            cachedKey?.let { return@synchronized it }
+            val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+            val existing = keyStore.getKey(keyAlias, null) as? SecretKey
+            val resolved = existing ?: if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                tryGenerateStrongBoxKey() ?: generateAesGcmKey(useStrongBox = false)
+            } else {
+                generateAesGcmKey(useStrongBox = false)
+            }
+            cachedKey = resolved
+            resolved
         }
-        return@synchronized generateAesGcmKey(useStrongBox = false)
     }
 
     @RequiresApi(Build.VERSION_CODES.P)

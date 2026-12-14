@@ -13,6 +13,7 @@ import com.guardianlock.app.security.RelockPolicy
 import java.nio.ByteBuffer
 import java.security.GeneralSecurityException
 import java.util.Base64
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -49,15 +50,27 @@ class SecureConfigStore(
         private val KEY_RELOCK_POLICY = stringPreferencesKey("relock_policy")
         private val KEY_WINK_ANIMATION = stringPreferencesKey("wink_animation_enabled")
         private val KEY_HAPTIC_FEEDBACK = stringPreferencesKey("haptic_feedback_enabled")
+
+        private val AAD_SETUP_COMPLETE = (AAD_PREFIX + KEY_SETUP_COMPLETE.name).toByteArray(Charsets.UTF_8)
+        private val AAD_PIN_MATERIAL = (AAD_PREFIX + KEY_PIN_MATERIAL.name).toByteArray(Charsets.UTF_8)
+        private val AAD_LOCKED_APPS = (AAD_PREFIX + KEY_LOCKED_APPS.name).toByteArray(Charsets.UTF_8)
+        private val AAD_LOCKOUT_STATE = (AAD_PREFIX + KEY_LOCKOUT_STATE.name).toByteArray(Charsets.UTF_8)
+        private val AAD_RELOCK_POLICY = (AAD_PREFIX + KEY_RELOCK_POLICY.name).toByteArray(Charsets.UTF_8)
+        private val AAD_WINK_ANIMATION = (AAD_PREFIX + KEY_WINK_ANIMATION.name).toByteArray(Charsets.UTF_8)
+        private val AAD_HAPTIC_FEEDBACK = (AAD_PREFIX + KEY_HAPTIC_FEEDBACK.name).toByteArray(Charsets.UTF_8)
     }
 
     private val ioScope = CoroutineScope(SupervisorJob() + ioDispatcher)
     private val loadMutex = Mutex()
     private val writeMutex = Mutex()
     private val stateLock = Any()
+    private val persistDirty = AtomicBoolean(false)
+    private val persistRunning = AtomicBoolean(false)
 
     @Volatile
     private var loaded = false
+
+    private var lastPersistedSnapshot: LockConfigSnapshot? = null
 
     private val _state = MutableStateFlow(LockConfigSnapshot())
     val state: StateFlow<LockConfigSnapshot> = _state.asStateFlow()
@@ -87,6 +100,11 @@ class SecureConfigStore(
                         throw secondError
                     }
                 }
+            }
+            lastPersistedSnapshot = if (!snapshot.storageWasReset && snapshot.isSetupComplete) {
+                snapshot
+            } else {
+                null
             }
             synchronized(stateLock) {
                 _state.value = snapshot
@@ -213,11 +231,22 @@ class SecureConfigStore(
     }
 
     private fun enqueuePersist() {
+        persistDirty.set(true)
+        if (!persistRunning.compareAndSet(false, true)) return
         ioScope.launch {
-            try {
-                persistLatestSnapshot()
-            } catch (_: Exception) {
-                // Storage write failure is non-fatal for in-memory session; next edit retries.
+            while (true) {
+                persistDirty.set(false)
+                try {
+                    persistLatestSnapshot()
+                } catch (_: Exception) {
+                    // Storage write failure is non-fatal for in-memory session; next edit retries.
+                }
+                if (!persistDirty.get()) {
+                    persistRunning.set(false)
+                    if (!persistDirty.get() || !persistRunning.compareAndSet(false, true)) {
+                        break
+                    }
+                }
             }
         }
     }
@@ -225,68 +254,104 @@ class SecureConfigStore(
     private suspend fun persistLatestSnapshot() {
         writeMutex.withLock {
             val snap = synchronized(stateLock) { _state.value }
-            dataStore.edit { prefs ->
-                prefs[KEY_SETUP_COMPLETE] = encryptString(KEY_SETUP_COMPLETE.name, if (snap.isSetupComplete) "1" else "0")
+            val prev = lastPersistedSnapshot
+            if (prev != null && persistedFieldsEqual(prev, snap)) {
+                return
+            }
 
-                val pinMat = snap.pinMaterial
-                if (pinMat != null) {
-                    prefs[KEY_PIN_MATERIAL] = encryptBytes(KEY_PIN_MATERIAL.name, encodePinMaterial(pinMat))
-                } else {
-                    prefs.remove(KEY_PIN_MATERIAL)
+            dataStore.edit { prefs ->
+                if (prev == null || prev.isSetupComplete != snap.isSetupComplete) {
+                    prefs[KEY_SETUP_COMPLETE] = encryptString(
+                        AAD_SETUP_COMPLETE,
+                        if (snap.isSetupComplete) "1" else "0",
+                    )
                 }
 
-                prefs[KEY_LOCKED_APPS] = encryptString(
-                    KEY_LOCKED_APPS.name,
-                    snap.lockedApps.sorted().joinToString("\n"),
-                )
-                prefs[KEY_LOCKOUT_STATE] = encryptString(
-                    KEY_LOCKOUT_STATE.name,
-                    encodeLockoutState(snap.lockoutState),
-                )
-                prefs[KEY_RELOCK_POLICY] = encryptString(
-                    KEY_RELOCK_POLICY.name,
-                    snap.relockPolicy.storageKey,
-                )
-                prefs[KEY_WINK_ANIMATION] = encryptString(
-                    KEY_WINK_ANIMATION.name,
-                    if (snap.isWinkAnimationEnabled) "1" else "0",
-                )
-                prefs[KEY_HAPTIC_FEEDBACK] = encryptString(
-                    KEY_HAPTIC_FEEDBACK.name,
-                    if (snap.isHapticFeedbackEnabled) "1" else "0",
-                )
+                if (prev == null || prev.pinMaterial != snap.pinMaterial) {
+                    val pinMat = snap.pinMaterial
+                    if (pinMat != null) {
+                        prefs[KEY_PIN_MATERIAL] = encryptBytes(AAD_PIN_MATERIAL, encodePinMaterial(pinMat))
+                    } else {
+                        prefs.remove(KEY_PIN_MATERIAL)
+                    }
+                }
+
+                if (prev == null || prev.lockedApps != snap.lockedApps) {
+                    prefs[KEY_LOCKED_APPS] = encryptString(
+                        AAD_LOCKED_APPS,
+                        snap.lockedApps.sorted().joinToString("\n"),
+                    )
+                }
+
+                if (prev == null || prev.lockoutState != snap.lockoutState) {
+                    prefs[KEY_LOCKOUT_STATE] = encryptString(
+                        AAD_LOCKOUT_STATE,
+                        encodeLockoutState(snap.lockoutState),
+                    )
+                }
+
+                if (prev == null || prev.relockPolicy != snap.relockPolicy) {
+                    prefs[KEY_RELOCK_POLICY] = encryptString(
+                        AAD_RELOCK_POLICY,
+                        snap.relockPolicy.storageKey,
+                    )
+                }
+
+                if (prev == null || prev.isWinkAnimationEnabled != snap.isWinkAnimationEnabled) {
+                    prefs[KEY_WINK_ANIMATION] = encryptString(
+                        AAD_WINK_ANIMATION,
+                        if (snap.isWinkAnimationEnabled) "1" else "0",
+                    )
+                }
+
+                if (prev == null || prev.isHapticFeedbackEnabled != snap.isHapticFeedbackEnabled) {
+                    prefs[KEY_HAPTIC_FEEDBACK] = encryptString(
+                        AAD_HAPTIC_FEEDBACK,
+                        if (snap.isHapticFeedbackEnabled) "1" else "0",
+                    )
+                }
             }
+            lastPersistedSnapshot = snap
         }
     }
 
+    private fun persistedFieldsEqual(a: LockConfigSnapshot, b: LockConfigSnapshot): Boolean =
+        a.isSetupComplete == b.isSetupComplete &&
+            a.pinMaterial == b.pinMaterial &&
+            a.lockedApps == b.lockedApps &&
+            a.lockoutState == b.lockoutState &&
+            a.relockPolicy == b.relockPolicy &&
+            a.isWinkAnimationEnabled == b.isWinkAnimationEnabled &&
+            a.isHapticFeedbackEnabled == b.isHapticFeedbackEnabled
+
     private fun decodePreferences(prefs: Preferences): LockConfigSnapshot {
         val setupComplete = prefs[KEY_SETUP_COMPLETE]?.let {
-            decryptString(KEY_SETUP_COMPLETE.name, it) == "1"
+            decryptString(AAD_SETUP_COMPLETE, it) == "1"
         } ?: false
 
         val pinMaterial = prefs[KEY_PIN_MATERIAL]?.let {
-            decodePinMaterial(decryptBytes(KEY_PIN_MATERIAL.name, it))
+            decodePinMaterial(decryptBytes(AAD_PIN_MATERIAL, it))
         }
 
         val lockedApps = prefs[KEY_LOCKED_APPS]?.let { encoded ->
-            val raw = decryptString(KEY_LOCKED_APPS.name, encoded)
+            val raw = decryptString(AAD_LOCKED_APPS, encoded)
             if (raw.isEmpty()) emptySet() else raw.split('\n').filterTo(HashSet()) { it.isNotBlank() }
         } ?: emptySet()
 
         val lockoutState = prefs[KEY_LOCKOUT_STATE]?.let {
-            decodeLockoutState(decryptString(KEY_LOCKOUT_STATE.name, it))
+            decodeLockoutState(decryptString(AAD_LOCKOUT_STATE, it))
         } ?: LockoutState()
 
         val relockPolicy = prefs[KEY_RELOCK_POLICY]?.let {
-            RelockPolicy.fromStorageKey(decryptString(KEY_RELOCK_POLICY.name, it))
+            RelockPolicy.fromStorageKey(decryptString(AAD_RELOCK_POLICY, it))
         } ?: RelockPolicy.IMMEDIATE
 
         val winkEnabled = prefs[KEY_WINK_ANIMATION]?.let {
-            decryptString(KEY_WINK_ANIMATION.name, it) != "0"
+            decryptString(AAD_WINK_ANIMATION, it) != "0"
         } ?: true
 
         val hapticEnabled = prefs[KEY_HAPTIC_FEEDBACK]?.let {
-            decryptString(KEY_HAPTIC_FEEDBACK.name, it) != "0"
+            decryptString(AAD_HAPTIC_FEEDBACK, it) != "0"
         } ?: true
 
         return LockConfigSnapshot(
@@ -301,20 +366,18 @@ class SecureConfigStore(
         )
     }
 
-    private fun encryptString(keyName: String, value: String): String =
-        encryptBytes(keyName, value.toByteArray(Charsets.UTF_8))
+    private fun encryptString(aad: ByteArray, value: String): String =
+        encryptBytes(aad, value.toByteArray(Charsets.UTF_8))
 
-    private fun decryptString(keyName: String, encoded: String): String =
-        decryptBytes(keyName, encoded).toString(Charsets.UTF_8)
+    private fun decryptString(aad: ByteArray, encoded: String): String =
+        decryptBytes(aad, encoded).toString(Charsets.UTF_8)
 
-    private fun encryptBytes(keyName: String, plaintext: ByteArray): String {
-        val aad = (AAD_PREFIX + keyName).toByteArray(Charsets.UTF_8)
+    private fun encryptBytes(aad: ByteArray, plaintext: ByteArray): String {
         val ciphertext = cipher.encrypt(plaintext, aad)
         return Base64.getEncoder().withoutPadding().encodeToString(ciphertext)
     }
 
-    private fun decryptBytes(keyName: String, encoded: String): ByteArray {
-        val aad = (AAD_PREFIX + keyName).toByteArray(Charsets.UTF_8)
+    private fun decryptBytes(aad: ByteArray, encoded: String): ByteArray {
         val raw = Base64.getDecoder().decode(encoded)
         return cipher.decrypt(raw, aad)
     }

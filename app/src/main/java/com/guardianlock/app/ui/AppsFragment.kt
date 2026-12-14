@@ -83,6 +83,7 @@ class AppsFragment : Fragment() {
         }
         appListAdapter.isHapticEnabled = prefManager.isHapticFeedbackEnabled
 
+        binding.appListRecyclerView.setHasFixedSize(true)
         binding.appListRecyclerView.layoutManager = LinearLayoutManager(requireContext())
         binding.appListRecyclerView.adapter = appListAdapter
 
@@ -114,6 +115,10 @@ class AppsFragment : Fragment() {
     override fun onDestroyView() {
         searchDebounceJob?.cancel()
         loadAppsJob?.cancel()
+        _binding?.appListRecyclerView?.adapter = null
+        if (::appListAdapter.isInitialized) {
+            appListAdapter.clear()
+        }
         _binding = null
         super.onDestroyView()
     }
@@ -196,7 +201,7 @@ class AppsFragment : Fragment() {
             val loaded = withContext(Dispatchers.IO) { buildAppList(ctx, lockedApps) }
             if (_binding == null) return@launch
             binding.loadingProgressBar.visibility = View.GONE
-            appListAdapter.submitApps(loaded)
+            appListAdapter.submitApps(loaded, preSorted = true)
             updateLockedCount()
             updateSettingsTipVisibility()
             updateEmptyState()

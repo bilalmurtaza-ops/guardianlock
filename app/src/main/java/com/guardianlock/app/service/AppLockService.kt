@@ -31,6 +31,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -66,6 +68,8 @@ class AppLockService : Service() {
     @Volatile
     private var lastFallbackEventTs = 0L
 
+    private var lastNotificationState: Triple<Int, Boolean, Boolean>? = null
+
     private val activityResumedEventType: Int
         get() = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             UsageEvents.Event.ACTIVITY_RESUMED
@@ -79,6 +83,8 @@ class AppLockService : Service() {
             when (intent?.action) {
                 Intent.ACTION_SCREEN_OFF -> {
                     UnlockTracker.isScreenOn = false
+                    fallbackPollJob?.cancel()
+                    fallbackPollJob = null
                     fallbackLauncherJob?.cancel()
                     fallbackLauncherJob = null
                     fallbackSessionEngine.reset()
@@ -86,7 +92,10 @@ class AppLockService : Service() {
                     fallbackOverlayController?.dismiss(immediate = true)
                 }
                 Intent.ACTION_SCREEN_ON,
-                Intent.ACTION_USER_PRESENT -> UnlockTracker.isScreenOn = true
+                Intent.ACTION_USER_PRESENT -> {
+                    UnlockTracker.isScreenOn = true
+                    updateFallbackPolling(LockAccessibilityService.isRunning)
+                }
             }
         }
     }
@@ -94,7 +103,7 @@ class AppLockService : Service() {
     override fun onCreate() {
         super.onCreate()
         prefManager = PreferenceManager.getInstance(this)
-        roleResolver = CachedSystemRoleResolver(this)
+        roleResolver = CachedSystemRoleResolver(this, scope = serviceScope)
         notificationManager = getSystemService(NotificationManager::class.java)
 
         val filter = IntentFilter().apply {
@@ -106,6 +115,7 @@ class AppLockService : Service() {
 
         serviceScope.launch(Dispatchers.IO) {
             try {
+                roleResolver.prewarm()
                 prefManager.prewarm()
             } catch (_: Exception) {
             }
@@ -154,16 +164,20 @@ class AppLockService : Service() {
         monitorJob?.cancel()
         monitorJob = serviceScope.launch {
             combine(
-                prefManager.configFlow,
+                prefManager.configFlow.map { it.lockedApps.size }.distinctUntilChanged(),
                 LockAccessibilityService.isRunningFlow,
-            ) { snapshot, a11yRunning ->
-                snapshot.lockedApps.size to a11yRunning
-            }.collect { (lockedCount, a11yRunning) ->
+            ) { lockedCount, a11yRunning ->
+                lockedCount to a11yRunning
+            }.distinctUntilChanged().collect { (lockedCount, a11yRunning) ->
                 val usageGranted = PermissionChecker.hasUsageStatsPermission(this@AppLockService)
-                notificationManager?.notify(
-                    NOTIFICATION_ID,
-                    createNotification(lockedCount, a11yRunning, usageGranted),
-                )
+                val nextState = Triple(lockedCount, a11yRunning, usageGranted)
+                if (nextState != lastNotificationState) {
+                    lastNotificationState = nextState
+                    notificationManager?.notify(
+                        NOTIFICATION_ID,
+                        createNotification(lockedCount, a11yRunning, usageGranted),
+                    )
+                }
                 updateFallbackPolling(a11yRunning)
             }
         }
@@ -180,6 +194,12 @@ class AppLockService : Service() {
             return
         }
 
+        if (!UnlockTracker.isScreenOn || prefManager.getLockedApps().isEmpty()) {
+            fallbackPollJob?.cancel()
+            fallbackPollJob = null
+            return
+        }
+
         if (fallbackPollJob?.isActive == true) return
         if (!PermissionChecker.hasUsageStatsPermission(this)) return
 
@@ -189,12 +209,11 @@ class AppLockService : Service() {
             val reusableEvent = UsageEvents.Event()
             val targetEventType = activityResumedEventType
 
-            while (isActive && !LockAccessibilityService.isRunning) {
+            while (isActive && !LockAccessibilityService.isRunning && UnlockTracker.isScreenOn) {
                 delay(FALLBACK_POLL_INTERVAL_MS)
-                if (LockAccessibilityService.isRunning) break
-                if (!UnlockTracker.isScreenOn) continue
+                if (LockAccessibilityService.isRunning || !UnlockTracker.isScreenOn) break
                 val lockedApps = prefManager.getLockedApps()
-                if (lockedApps.isEmpty()) continue
+                if (lockedApps.isEmpty()) break
                 if (fallbackOverlayController?.isShowing == true ||
                     LockScreenActivity.activeLockedPackage != null
                 ) {

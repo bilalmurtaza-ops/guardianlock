@@ -118,7 +118,6 @@ class ForegroundSessionEngine(
             lastActivityClassByPackage[packageName]
         }
 
-        val allLaunchers = mergeSets(launcherPackages, rolePackages.launchers)
         val underlyingVisible = unlockStore.currentForegroundPackage?.let {
             it in visibleAppPackages
         } ?: false
@@ -127,7 +126,7 @@ class ForegroundSessionEngine(
             packageName = packageName,
             className = effectiveClass,
             selfPackageName = selfPackage,
-            launcherPackages = allLaunchers,
+            launcherPackages = launcherPackages,
             lockedApps = lockedApps,
             isOverlayWindow = isOverlayWindow,
             underlyingAppStillVisible = underlyingVisible,
@@ -171,7 +170,7 @@ class ForegroundSessionEngine(
                     val isRecents = PackageClassifier.isRecentsClass(effectiveClass)
                     val delayMs = if (isRecents) RECENTS_LOCK_GRACE_MS else LAUNCHER_LOCK_GRACE_MS
                     val current = unlockStore.currentForegroundPackage
-                    if (current != null && current !in allLaunchers) {
+                    if (current != null && !isLauncherPackage(current, launcherPackages, rolePackages.launchers)) {
                         val requestedDueMs = nowMs + delayMs
                         pendingLauncherLockPackage = current
                         pendingLauncherIsRecents = pendingLauncherIsRecents || isRecents
@@ -220,7 +219,12 @@ class ForegroundSessionEngine(
                 }
 
                 if (visibleAppPackages.isNotEmpty() && !hasActiveTransientOverlay) {
-                    unlockStore.retainOnlyUnlocked(visibleAppPackages + packageName, nowMs, relockPolicy)
+                    val retained = if (packageName in visibleAppPackages) {
+                        visibleAppPackages
+                    } else {
+                        visibleAppPackages + packageName
+                    }
+                    unlockStore.retainOnlyUnlocked(retained, nowMs, relockPolicy)
                 } else if (!hasActiveTransientOverlay &&
                     packageName != unlockStore.currentForegroundPackage
                 ) {
@@ -287,9 +291,8 @@ class ForegroundSessionEngine(
             return@synchronized Action.DismissOverlay
         }
 
-        val allLaunchers = mergeSets(launcherPackages, rolePackages.launchers)
         val nonLauncherVisible = visibleAppPackages.filterTo(LinkedHashSet()) {
-            it !in allLaunchers
+            !isLauncherPackage(it, launcherPackages, rolePackages.launchers)
         }
 
         if (!isTransientOverlayActive(nowMs)) {
@@ -297,7 +300,10 @@ class ForegroundSessionEngine(
                 transientOverlayActive = false
                 if (pendingLauncherLockPackage != null &&
                     pendingLauncherIsRecents &&
-                    (activeAppPackage == null || activeAppPackage in allLaunchers)
+                    (
+                        activeAppPackage == null ||
+                            isLauncherPackage(activeAppPackage, launcherPackages, rolePackages.launchers)
+                        )
                 ) {
                     // Launcher Recents owns focus even while card previews stay visible underneath.
                     return@synchronized Action.None
@@ -310,7 +316,7 @@ class ForegroundSessionEngine(
                             packageName = pkg,
                             className = lastActivityClassByPackage[pkg],
                             selfPackageName = selfPackage,
-                            launcherPackages = allLaunchers,
+                            launcherPackages = launcherPackages,
                             lockedApps = lockedApps,
                             isOverlayWindow = false,
                             underlyingAppStillVisible = nonLauncherVisible.size > 1,
@@ -341,7 +347,7 @@ class ForegroundSessionEngine(
                 val current = unlockStore.currentForegroundPackage
                 if (pendingLauncherLockPackage == null &&
                     current != null &&
-                    current !in allLaunchers
+                    !isLauncherPackage(current, launcherPackages, rolePackages.launchers)
                 ) {
                     pendingLauncherLockPackage = current
                     pendingLauncherIsRecents = false
@@ -365,7 +371,7 @@ class ForegroundSessionEngine(
                             packageName = pkg,
                             className = lastActivityClassByPackage[pkg],
                             selfPackageName = selfPackage,
-                            launcherPackages = allLaunchers,
+                            launcherPackages = launcherPackages,
                             lockedApps = lockedApps,
                             isOverlayWindow = false,
                             underlyingAppStillVisible = nonLauncherVisible.size > 1,
@@ -399,8 +405,9 @@ class ForegroundSessionEngine(
         rolePackages: SystemRolePackages = SystemRolePackages.EMPTY,
         activeAppPackage: String? = null,
     ) {
-        val allLaunchers = mergeSets(launcherPackages, rolePackages.launchers)
-        val nonLauncherVisible = visibleAppPackages.filterTo(HashSet()) { it !in allLaunchers }
+        val nonLauncherVisible = visibleAppPackages.filterTo(HashSet()) {
+            !isLauncherPackage(it, launcherPackages, rolePackages.launchers)
+        }
         synchronized(stateLock) {
             if (pendingLauncherLockPackage == null) return
             if (hasActiveTransientOverlay || isTransientOverlayActive(nowMs) || nowMs < pendingLauncherLockDueMs) {
@@ -408,7 +415,10 @@ class ForegroundSessionEngine(
             }
             val effectiveVisible = if (
                 pendingLauncherIsRecents &&
-                (activeAppPackage == null || activeAppPackage in allLaunchers)
+                (
+                    activeAppPackage == null ||
+                        isLauncherPackage(activeAppPackage, launcherPackages, rolePackages.launchers)
+                    )
             ) {
                 emptySet()
             } else {
@@ -419,16 +429,13 @@ class ForegroundSessionEngine(
             val currentFg = unlockStore.currentForegroundPackage
             if (currentFg != null && currentFg !in effectiveVisible) {
                 unlockStore.currentForegroundPackage =
-                    visibleAppPackages.firstOrNull { it in allLaunchers }
+                    visibleAppPackages.firstOrNull { isLauncherPackage(it, launcherPackages, rolePackages.launchers) }
             }
         }
     }
 
-    private fun mergeSets(primary: Set<String>, secondary: Set<String>): Set<String> = when {
-        secondary.isEmpty() -> primary
-        primary.isEmpty() -> secondary
-        else -> primary + secondary
-    }
+    private fun isLauncherPackage(pkg: String, primary: Set<String>, secondary: Set<String>): Boolean =
+        pkg in primary || pkg in secondary
 
     private fun cancelPendingLauncherLock() {
         pendingLauncherLockPackage = null

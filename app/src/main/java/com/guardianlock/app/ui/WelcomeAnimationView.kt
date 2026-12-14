@@ -29,6 +29,12 @@ class WelcomeAnimationView @JvmOverloads constructor(
     attrs: AttributeSet? = null,
 ) : FrameLayout(context, attrs) {
 
+    private companion object {
+        val ENTER_INTERPOLATOR = DecelerateInterpolator(2.2f)
+        val WINK_INTERPOLATOR = DecelerateInterpolator(1.5f)
+        val EXIT_INTERPOLATOR = AccelerateInterpolator(1.7f)
+    }
+
     private inner class WinkFaceView(ctx: Context) : View(ctx) {
 
         /** 0 -> both eyes open · 1 -> left eye fully winked */
@@ -55,30 +61,36 @@ class WelcomeAnimationView @JvmOverloads constructor(
         private val smilePath = Path()
         private val archPath = Path()
 
+        private val eyeRadiusPx = dp(7.5f)
+        private val eyeSpacingPx = dp(26f)
+        private val eyeOffsetYPx = dp(13f)
+        private val smHalfPx = dp(30f)
+        private val smOffsetYPx = dp(11f)
+        private val smDepthPx = dp(18f)
+        private val archDepthPx = dp(3.5f)
+
+        init {
+            strokePaint.strokeWidth = dp(5.5f)
+        }
+
         private fun dp(v: Float) = v * resources.displayMetrics.density
 
         override fun onDraw(canvas: Canvas) {
             val cx = width / 2f
             val cy = height / 2f
-
-            val eyeRadius = dp(7.5f)
-            val eyeSpacing = dp(26f)
-            val eyeY = cy - dp(13f)
-            strokePaint.strokeWidth = dp(5.5f)
+            val eyeY = cy - eyeOffsetYPx
 
             // Right eye – always open solid circle
-            canvas.drawCircle(cx + eyeSpacing, eyeY, eyeRadius, fillPaint)
+            canvas.drawCircle(cx + eyeSpacingPx, eyeY, eyeRadiusPx, fillPaint)
 
             // Left eye – winks
-            drawWinkingEye(canvas, cx - eyeSpacing, eyeY, eyeRadius)
+            drawWinkingEye(canvas, cx - eyeSpacingPx, eyeY, eyeRadiusPx)
 
             // Smile – quadratic bezier using pre-allocated Path
-            val smHalf = dp(30f)
-            val smBaseY = cy + dp(11f)
-            val smDepth = dp(18f)
+            val smBaseY = cy + smOffsetYPx
             smilePath.reset()
-            smilePath.moveTo(cx - smHalf, smBaseY)
-            smilePath.quadTo(cx, smBaseY + smDepth, cx + smHalf, smBaseY)
+            smilePath.moveTo(cx - smHalfPx, smBaseY)
+            smilePath.quadTo(cx, smBaseY + smDepthPx, cx + smHalfPx, smBaseY)
             canvas.drawPath(smilePath, strokePaint)
         }
 
@@ -91,10 +103,9 @@ class WelcomeAnimationView @JvmOverloads constructor(
             } else {
                 val t = ((winkProgress - 0.48f) / 0.52f).coerceIn(0f, 1f)
                 val hw = r * (0.48f + t * 0.68f)
-                val depth = dp(3.5f)
                 archPath.reset()
                 archPath.moveTo(ex - hw, ey)
-                archPath.quadTo(ex, ey - depth, ex + hw, ey)
+                archPath.quadTo(ex, ey - archDepthPx, ex + hw, ey)
                 canvas.drawPath(archPath, strokePaint)
             }
         }
@@ -145,7 +156,7 @@ class WelcomeAnimationView @JvmOverloads constructor(
             .translationY(0f)
             .setDuration(140)
             .setStartDelay(20)
-            .setInterpolator(DecelerateInterpolator(2.2f))
+            .setInterpolator(ENTER_INTERPOLATOR)
             .withEndAction {
                 if (!cancelled) animateWink(onEnd)
             }
@@ -168,7 +179,7 @@ class WelcomeAnimationView @JvmOverloads constructor(
         winkAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = 200
             startDelay = 40
-            interpolator = DecelerateInterpolator(1.5f)
+            interpolator = WINK_INTERPOLATOR
             addUpdateListener { faceView.winkProgress = animatedValue as Float }
             addListener(
                 object : AnimatorListenerAdapter() {
@@ -189,7 +200,7 @@ class WelcomeAnimationView @JvmOverloads constructor(
         animate()
             .alpha(0f)
             .setDuration(150)
-            .setInterpolator(AccelerateInterpolator(1.7f))
+            .setInterpolator(EXIT_INTERPOLATOR)
             .withEndAction {
                 setLayerType(LAYER_TYPE_NONE, null)
                 visibility = GONE

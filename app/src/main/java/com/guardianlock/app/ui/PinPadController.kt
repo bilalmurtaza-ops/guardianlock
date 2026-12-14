@@ -63,6 +63,8 @@ class PinPadController(
     private val allPadViews: List<View> = digitButtons + deleteButton
 
     private val currentPin = StringBuilder(MAX_SUPPORTED_DOTS)
+    private val dotFilledStates = BooleanArray(MAX_SUPPORTED_DOTS)
+    private val shakeAnimation by lazy { AnimationUtils.loadAnimation(context, R.anim.shake) }
     private var pinLength: Int = PinValidator.DEFAULT_PIN_LENGTH
     private var isVerifying = false
     private var lockoutTimer: CountDownTimer? = null
@@ -73,6 +75,9 @@ class PinPadController(
 
     init {
         errorText.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        for (dot in pinDots) {
+            dot.setImageResource(R.drawable.pin_dot_empty)
+        }
         setPinLength(PinValidator.DEFAULT_PIN_LENGTH)
     }
 
@@ -229,8 +234,7 @@ class PinPadController(
 
     fun shakeAndReset() {
         val token = pinCompleteToken
-        val shake = AnimationUtils.loadAnimation(context, R.anim.shake)
-        pinDotsContainer.startAnimation(shake)
+        pinDotsContainer.startAnimation(shakeAnimation)
         if (prefManager.isHapticFeedbackEnabled) HapticEngine.error(context)
         pendingShakeResetRunnable?.let { pinDotsContainer.removeCallbacks(it) }
         val runnable = Runnable {
@@ -301,13 +305,18 @@ class PinPadController(
     }
 
     private fun updateDots() {
+        val entered = currentPin.length
         for (i in 0 until pinLength.coerceAtMost(pinDots.size)) {
-            pinDots[i].setImageResource(
-                if (i < currentPin.length) R.drawable.pin_dot_filled else R.drawable.pin_dot_empty,
-            )
+            val shouldFill = i < entered
+            if (dotFilledStates[i] != shouldFill) {
+                dotFilledStates[i] = shouldFill
+                pinDots[i].setImageResource(
+                    if (shouldFill) R.drawable.pin_dot_filled else R.drawable.pin_dot_empty,
+                )
+            }
         }
         pinDotsContainer.contentDescription =
-            context.getString(R.string.cd_pin_dots_progress, currentPin.length, pinLength)
+            context.getString(R.string.cd_pin_dots_progress, entered, pinLength)
     }
 
     private fun handleFailedAttempt() {

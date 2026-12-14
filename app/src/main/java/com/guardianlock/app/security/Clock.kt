@@ -26,13 +26,17 @@ object DefaultJvmClock : Clock {
 class SystemClockProvider(context: Context) : Clock {
     private val appContext = context.applicationContext
 
+    private val cachedBootCount: Int by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        try {
+            Settings.Global.getInt(appContext.contentResolver, Settings.Global.BOOT_COUNT, 0)
+        } catch (_: Throwable) {
+            0
+        }
+    }
+
     override fun elapsedRealtimeMs(): Long = SystemClock.elapsedRealtime()
 
     override fun currentTimeMillis(): Long = System.currentTimeMillis()
 
-    override fun bootCount(): Int = try {
-        Settings.Global.getInt(appContext.contentResolver, Settings.Global.BOOT_COUNT, 0)
-    } catch (_: Throwable) {
-        0
-    }
+    override fun bootCount(): Int = cachedBootCount
 }

@@ -16,6 +16,7 @@ class AppListAdapter(
     }
 
     private val masterApps = mutableListOf<AppInfo>()
+    private val masterIndexByPackage = HashMap<String, Int>()
     private var displayedApps = mutableListOf<AppInfo>()
     private var currentQuery: String = ""
     private var showLockedOnly: Boolean = false
@@ -25,29 +26,42 @@ class AppListAdapter(
 
     var isHapticEnabled: Boolean = true
 
-    fun submitApps(newApps: List<AppInfo>) {
+    fun submitApps(newApps: List<AppInfo>, preSorted: Boolean = false) {
         masterApps.clear()
         masterApps.addAll(newApps)
-        applyFilter()
+        masterIndexByPackage.clear()
+        for (i in masterApps.indices) {
+            masterIndexByPackage[masterApps[i].packageName] = i
+        }
+        applyFilter(preSorted = preSorted)
     }
 
     fun filter(query: String, lockedOnly: Boolean = showLockedOnly) {
         currentQuery = query
         showLockedOnly = lockedOnly
-        applyFilter()
+        applyFilter(preSorted = false)
     }
 
     fun updateLockedState(packageName: String, isLocked: Boolean) {
-        val masterIdx = masterApps.indexOfFirst { it.packageName == packageName }
-        if (masterIdx >= 0) {
-            masterApps[masterIdx] = masterApps[masterIdx].copy(isLocked = isLocked)
-        }
-        applyFilter()
+        val masterIdx = masterIndexByPackage[packageName] ?: return
+        masterApps[masterIdx] = masterApps[masterIdx].copy(isLocked = isLocked)
+        applyFilter(preSorted = false)
     }
 
-    private fun applyFilter() {
-        val newDisplayed = AppListFilter.filterAndSort(masterApps, currentQuery, showLockedOnly)
-            .toMutableList()
+    fun clear() {
+        masterApps.clear()
+        displayedApps.clear()
+        masterIndexByPackage.clear()
+        stableIds.clear()
+    }
+
+    private fun applyFilter(preSorted: Boolean) {
+        val newDisplayed = if (preSorted && currentQuery.isEmpty() && !showLockedOnly) {
+            ArrayList(masterApps)
+        } else {
+            AppListFilter.filterAndSort(masterApps, currentQuery, showLockedOnly)
+                .toMutableList()
+        }
         val diff = DiffUtil.calculateDiff(AppDiffCallback(displayedApps, newDisplayed))
         displayedApps = newDisplayed
         diff.dispatchUpdatesTo(this)
@@ -58,40 +72,45 @@ class AppListAdapter(
         return stableIds.getOrPut(pkg) { nextStableId++ }
     }
 
-    class AppViewHolder(val binding: ItemAppBinding) : RecyclerView.ViewHolder(binding.root)
+    class AppViewHolder(val binding: ItemAppBinding) : RecyclerView.ViewHolder(binding.root) {
+        var isBinding = false
+    }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): AppViewHolder {
         val binding = ItemAppBinding.inflate(LayoutInflater.from(parent.context), parent, false)
-        return AppViewHolder(binding)
+        val holder = AppViewHolder(binding)
+        binding.lockSwitch.onCheckedChangeListener = { isChecked ->
+            if (!holder.isBinding) {
+                handleSwitchToggled(holder.bindingAdapterPosition, isChecked)
+            }
+        }
+        holder.itemView.setOnClickListener {
+            binding.lockSwitch.setChecked(!binding.lockSwitch.isChecked, animate = true)
+        }
+        return holder
     }
 
     override fun onBindViewHolder(holder: AppViewHolder, position: Int) {
         val app = displayedApps[position]
-
+        holder.isBinding = true
         holder.binding.appIcon.setImageDrawable(app.icon)
         holder.binding.appName.text = app.appName
         holder.binding.appPackageName.text = app.packageName
-
         holder.binding.lockSwitch.isHapticEnabled = isHapticEnabled
-        holder.binding.lockSwitch.onCheckedChangeListener = null
         holder.binding.lockSwitch.setChecked(app.isLocked, animate = false)
-        holder.binding.lockSwitch.onCheckedChangeListener = { isChecked ->
-            val adapterPos = holder.bindingAdapterPosition
-            if (adapterPos != RecyclerView.NO_POSITION && adapterPos < displayedApps.size) {
-                val current = displayedApps[adapterPos]
-                val updatedApp = current.copy(isLocked = isChecked)
+        holder.isBinding = false
+    }
 
-                val masterIndex = masterApps.indexOfFirst { it.packageName == current.packageName }
-                if (masterIndex >= 0) masterApps[masterIndex] = updatedApp
-                displayedApps[adapterPos] = updatedApp
-
-                onToggle(updatedApp, isChecked)
-            }
+    private fun handleSwitchToggled(adapterPos: Int, isChecked: Boolean) {
+        if (adapterPos == RecyclerView.NO_POSITION || adapterPos >= displayedApps.size) return
+        val current = displayedApps[adapterPos]
+        val updatedApp = current.copy(isLocked = isChecked)
+        val masterIndex = masterIndexByPackage[current.packageName]
+        if (masterIndex != null && masterIndex < masterApps.size) {
+            masterApps[masterIndex] = updatedApp
         }
-
-        holder.itemView.setOnClickListener {
-            holder.binding.lockSwitch.setChecked(!holder.binding.lockSwitch.isChecked, animate = true)
-        }
+        displayedApps[adapterPos] = updatedApp
+        onToggle(updatedApp, isChecked)
     }
 
     override fun getItemCount() = displayedApps.size

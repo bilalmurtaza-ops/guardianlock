@@ -401,4 +401,26 @@ class PackageClassifierTest {
         assertTrue(PackageClassifier.isRecentsClass("com.google.android.apps.nexuslauncher.OverviewActivity"))
         assertFalse(PackageClassifier.isRecentsClass("com.android.launcher3.uioverlays.QuickstepLauncher"))
     }
+
+    @Test
+    fun `prefix matching distinguishes subpackages from lookalike package names`() {
+        assertEquals(
+            Classification.ALWAYS_IGNORE_SYSTEM,
+            PackageClassifier.classify(
+                packageName = "com.google.android.gms.auth",
+                selfPackageName = selfPkg,
+                launcherPackages = launchers,
+                lockedApps = emptySet(),
+            ),
+        )
+        assertEquals(
+            Classification.REGULAR_APP,
+            PackageClassifier.classify(
+                packageName = "com.google.android.gmsfake",
+                selfPackageName = selfPkg,
+                launcherPackages = launchers,
+                lockedApps = emptySet(),
+            ),
+        )
+    }
 }

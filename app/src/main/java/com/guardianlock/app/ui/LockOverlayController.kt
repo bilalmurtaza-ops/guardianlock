@@ -202,6 +202,7 @@ class LockOverlayController(
         currentLockedPackage = null
         welcomeOverlay?.cancel()
         pinPad?.resetForNewEntry()
+        appIconView?.setImageDrawable(null)
 
         if (isAttached) {
             try {

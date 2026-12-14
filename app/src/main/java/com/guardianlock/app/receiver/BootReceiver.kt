@@ -9,6 +9,7 @@ import com.guardianlock.app.service.AppLockService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 
 /**
@@ -36,7 +37,8 @@ class BootReceiver : BroadcastReceiver() {
 
         val appContext = context.applicationContext
         val pendingResult: PendingResult? = goAsync()
-        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+        val receiverScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        receiverScope.launch {
             try {
                 val prefManager = PreferenceManager.getInstance(appContext)
                 prefManager.prewarm()
@@ -47,6 +49,7 @@ class BootReceiver : BroadcastReceiver() {
                 // Ignore ForegroundServiceStartNotAllowedException / locked keystore edge cases.
             } finally {
                 pendingResult?.finish()
+                receiverScope.cancel()
             }
         }
     }

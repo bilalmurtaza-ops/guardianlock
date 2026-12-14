@@ -216,16 +216,16 @@ object PackageClassifier {
     ): Classification {
         if (packageName == selfPackageName) return Classification.SELF
 
-        val allLaunchers = mergeSets(launcherPackages, rolePackages.launchers)
-        if (packageName in allLaunchers) return Classification.LAUNCHER
+        if (isInEither(packageName, launcherPackages, rolePackages.launchers)) {
+            return Classification.LAUNCHER
+        }
 
         if (isUrgentSystemYield(packageName, className, isOverlayWindow, rolePackages)) {
             return Classification.URGENT_SYSTEM_YIELD
         }
 
-        val allImes = mergeSets(imePackages, rolePackages.imes)
         if (packageName == ANDROID_SYSTEM_PACKAGE ||
-            packageName in allImes ||
+            isInEither(packageName, imePackages, rolePackages.imes) ||
             matchesAnyPrefix(packageName, alwaysIgnoreSystemPrefixes)
         ) {
             return Classification.ALWAYS_IGNORE_SYSTEM
@@ -289,8 +289,11 @@ object PackageClassifier {
         imePackages: Set<String> = emptySet(),
         rolePackages: SystemRolePackages = SystemRolePackages.EMPTY,
     ): Boolean {
-        val allImes = mergeSets(imePackages, rolePackages.imes)
-        if (packageName == ANDROID_SYSTEM_PACKAGE || packageName in allImes) return true
+        if (packageName == ANDROID_SYSTEM_PACKAGE ||
+            isInEither(packageName, imePackages, rolePackages.imes)
+        ) {
+            return true
+        }
         if (matchesAnyPrefix(packageName, urgentSystemYieldPrefixes)) return true
         if (matchesAnyPrefix(packageName, alwaysIgnoreSystemPrefixes)) return true
         if (matchesAnyPrefix(packageName, googleOverlayPrefixes) && packageName !in lockedApps) return true
@@ -311,14 +314,13 @@ object PackageClassifier {
             matchesAnyPrefix(packageName, dialerOrClockAlertPrefixes)
         if (!isDialer) return false
         if (packageName in rolePackages.dialers && isOverlayWindow) return true
-        val lowerClass = className?.lowercase() ?: return false
-        return urgentClassHints.any { lowerClass.contains(it) }
+        if (className.isNullOrEmpty()) return false
+        return urgentClassHints.any { className.contains(it, ignoreCase = true) }
     }
 
     fun isRecentsClass(className: String?): Boolean {
         if (className.isNullOrBlank() || isGenericUiClassName(className)) return false
-        val lower = className.lowercase()
-        return recentsClassHints.any { lower.contains(it) }
+        return recentsClassHints.any { className.contains(it, ignoreCase = true) }
     }
 
     fun isDualModeOverlayHost(
@@ -346,18 +348,16 @@ object PackageClassifier {
         hints: List<String>,
     ): Boolean {
         if (isOverlayWindow || underlyingAppStillVisible) return true
-        val lowerClass = className?.lowercase() ?: return false
-        return hints.any { lowerClass.contains(it) }
+        if (className.isNullOrEmpty()) return false
+        return hints.any { className.contains(it, ignoreCase = true) }
     }
 
-    private fun mergeSets(primary: Set<String>, secondary: Set<String>): Set<String> = when {
-        secondary.isEmpty() -> primary
-        primary.isEmpty() -> secondary
-        else -> primary + secondary
-    }
+    private fun isInEither(packageName: String, primary: Set<String>, secondary: Set<String>): Boolean =
+        packageName in primary || packageName in secondary
 
     private fun matchesAnyPrefix(packageName: String, prefixes: List<String>): Boolean =
         prefixes.any { prefix ->
-            packageName == prefix || packageName.startsWith("$prefix.")
+            packageName.startsWith(prefix) &&
+                (packageName.length == prefix.length || packageName[prefix.length] == '.')
         }
 }

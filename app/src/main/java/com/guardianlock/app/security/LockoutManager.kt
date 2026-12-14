@@ -29,6 +29,10 @@ class LockoutManager(
     private val store: LockoutStateStore,
     private val clock: Clock,
 ) {
+    private companion object {
+        val CLEAN_STATE = LockoutState()
+    }
+
     private val lock = Any()
 
     fun remainingLockoutMs(): Long = synchronized(lock) {
@@ -77,6 +81,8 @@ class LockoutManager(
     }
 
     fun resetOnSuccess() = synchronized(lock) {
-        store.writeLockoutState(LockoutState())
+        if (store.readLockoutState() != CLEAN_STATE) {
+            store.writeLockoutState(CLEAN_STATE)
+        }
     }
 }

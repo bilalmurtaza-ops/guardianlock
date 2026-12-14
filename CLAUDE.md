@@ -35,7 +35,7 @@ CI enforces four strict gates (zero `continue-on-error`):
 - **`AppMetadataCache`** — Thread-safe `LruCache` returning mutated `Drawable` clones so icons are never shared mutably across views.
 
 ### Services & Detection (`service/`, `receiver/`)
-- **`SystemRoleResolver` & `SystemRolePackages`** — Cached (`30s` TTL + package-change invalidation) runtime resolver for Launchers, IMEs, active Assistants / `VoiceInteractionService`, Autofill providers, and Default Dialer.
+- **`SystemRoleResolver` & `SystemRolePackages`** — Cached (`5m` TTL + non-blocking IO refresh + package-change/unlock invalidation) runtime resolver for Launchers, IMEs, active Assistants / `VoiceInteractionService`, Autofill providers, and Default Dialer.
 - **`WindowSnapshotBuilder`** — Pure-JVM window-topology analyzer excluding Picture-in-Picture windows into `pipAppPackages`, ignoring IME/split dividers and passive bars, recognizing active system/floating overlays, and preserving Pop-up/Freeform anti-bypass on locked apps.
 - **`PackageClassifier`** — Pure-JVM classifier supporting dynamic OS roles, `URGENT_SYSTEM_YIELD` (incoming calls/alarms), Recents class hints, multi-OEM transient overlays, Circle to Search / Song Search / Gemini / Lens, Credential Manager / Photo & Document Pickers, and lockable user apps + `com.android.settings`.
 - **`ForegroundSessionEngine`** — Thread-safe pure-JVM session state machine handling Split Screen, Pop-up View, PiP suppression, urgent call/alarm overlay yield, `RECENTS_LOCK_GRACE_MS` (`120ms`), `LAUNCHER_LOCK_GRACE_MS` (`350ms`), `OVERLAY_DISMISS_SETTLE_MS` (`700ms`), `RelockPolicy`, dual-mode stale class eviction, and bounded activity-class cache (`MAX_TRACKED_PACKAGES = 128`).

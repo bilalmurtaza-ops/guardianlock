@@ -19,8 +19,10 @@ class LockoutManagerTest {
 
     private class InMemoryLockoutStore : LockoutStateStore {
         var state: LockoutState = LockoutState()
+        var writeCalls = 0
         override fun readLockoutState(): LockoutState = state
         override fun writeLockoutState(state: LockoutState) {
+            writeCalls++
             this.state = state
         }
     }
@@ -92,5 +94,24 @@ class LockoutManagerTest {
         assertFalse(manager.isLockedOut())
         assertEquals(0L, manager.remainingLockoutMs())
         assertEquals(0, store.state.failedAttempts)
+    }
+
+    @Test
+    fun `resetOnSuccess skips storage write when lockout state is already clean`() {
+        val clock = FakeClock(elapsedMs = 1_000L)
+        val store = InMemoryLockoutStore()
+        val manager = LockoutManager(store, clock)
+
+        manager.resetOnSuccess()
+        assertEquals(0, store.writeCalls)
+
+        manager.recordFailedAttempt()
+        assertEquals(1, store.writeCalls)
+
+        manager.resetOnSuccess()
+        assertEquals(2, store.writeCalls)
+
+        manager.resetOnSuccess()
+        assertEquals(2, store.writeCalls)
     }
 }

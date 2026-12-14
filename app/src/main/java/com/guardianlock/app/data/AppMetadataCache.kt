@@ -26,6 +26,10 @@ object AppMetadataCache {
         cache.get(packageName)?.let { cloneMeta(it) }
     }
 
+    fun contains(packageName: String): Boolean = synchronized(cache) {
+        cache.get(packageName) != null
+    }
+
     fun put(packageName: String, label: String, icon: Drawable?) {
         synchronized(cache) {
             cache.put(packageName, AppMeta(label, icon))
@@ -41,25 +45,31 @@ object AppMetadataCache {
     /** Blocking loader — call from Dispatchers.IO only. */
     fun loadAndCache(context: Context, packageName: String): AppMeta {
         getCached(packageName)?.let { return it }
-        return try {
-            val pm = context.packageManager
-            val appInfo = pm.getApplicationInfo(packageName, 0)
-            val label = pm.getApplicationLabel(appInfo).toString()
-            val icon = pm.getApplicationIcon(appInfo)
-            put(packageName, label, icon)
-            cloneMeta(AppMeta(label, icon))
-        } catch (_: Exception) {
-            AppMeta(context.getString(R.string.fallback_locked_app), null)
-        }
+        return fetchAndStore(context, packageName)?.let { cloneMeta(it) }
+            ?: AppMeta(context.getString(R.string.fallback_locked_app), null)
     }
 
     /** Pre-warms metadata for locked apps — call from Dispatchers.IO. */
     fun prewarm(context: Context, packageNames: Collection<String>) {
         for (pkg in packageNames) {
-            if (getCached(pkg) == null) {
-                loadAndCache(context, pkg)
+            if (!contains(pkg)) {
+                fetchAndStore(context, pkg)
             }
         }
+    }
+
+    private fun fetchAndStore(context: Context, packageName: String): AppMeta? = try {
+        val pm = context.packageManager
+        val appInfo = pm.getApplicationInfo(packageName, 0)
+        val label = pm.getApplicationLabel(appInfo).toString()
+        val icon = pm.getApplicationIcon(appInfo)
+        val entry = AppMeta(label, icon)
+        synchronized(cache) {
+            cache.put(packageName, entry)
+        }
+        entry
+    } catch (_: Exception) {
+        null
     }
 
     fun clear() {

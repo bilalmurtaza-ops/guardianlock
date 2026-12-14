@@ -128,11 +128,19 @@ class LiquidGlassTabBar @JvmOverloads constructor(
     private val indPath = Path()
     private val shaderMatrix = Matrix()
 
+    private val padPx = dp(4f)
+    private val stretchAmpPx = dp(4f)
+    private val edgeHeightPx = dp(2.5f)
+    private val specOffsetStepPx = dp(10f)
+    private val specCyOffsetPx = dp(10f)
+    private val shimmerBandWidth = dp(56f)
+
     private var edgeShader: LinearGradient? = null
     private var specShader: RadialGradient? = null
     private var shimShader: LinearGradient? = null
     private var baseTabWidth = 1f
-    private var shimmerBandWidth = dp(56f)
+    private var cachedTabWidth = 1f
+    private var lastIndPathPosition = Float.NaN
 
     private val accessibilityHelper = TabAccessibilityHelper()
 
@@ -181,11 +189,17 @@ class LiquidGlassTabBar @JvmOverloads constructor(
         super.onSizeChanged(w, h, oldw, oldh)
         if (w <= 0 || h <= 0) return
 
-        val pad = dp(4f)
+        val pad = padPx
         val iT = pad
         val iB = h - pad
         baseTabWidth = ((w - pad * 2f) / tabs.size).coerceAtLeast(1f)
-        shimmerBandWidth = dp(56f)
+        cachedTabWidth = baseTabWidth
+        lastIndPathPosition = Float.NaN
+
+        val barR = h / 2f
+        barRect.set(0f, 0f, w.toFloat(), h.toFloat())
+        barPath.reset()
+        barPath.addRoundRect(barRect, barR, barR, Path.Direction.CW)
 
         gradPaint.shader = LinearGradient(
             0f,
@@ -263,32 +277,33 @@ class LiquidGlassTabBar @JvmOverloads constructor(
         val h = height.toFloat()
         if (w <= 0f || h <= 0f) return
 
-        val pad = dp(4f)
-        val barR = h / 2f
+        val pad = padPx
 
-        // 1. Outer bar
-        barRect.set(0f, 0f, w, h)
-        barPath.reset()
-        barPath.addRoundRect(barRect, barR, barR, Path.Direction.CW)
+        // 1. Outer bar (pre-tessellated in onSizeChanged)
         canvas.drawPath(barPath, barFillPaint)
         canvas.drawPath(barPath, barBorderPaint)
 
-        // 2. Indicator bounds
-        val tabW = (w - pad * 2) / tabs.size
-        val baseL = pad + indicatorPosition * tabW
-        val baseR = baseL + tabW
+        // 2. Indicator bounds (rebuild path only when indicatorPosition changes)
+        val tabW = cachedTabWidth
+        if (indicatorPosition != lastIndPathPosition) {
+            val baseL = pad + indicatorPosition * tabW
+            val baseR = baseL + tabW
+            val frac = indicatorPosition - floor(indicatorPosition)
+            val stretch = sin(frac * PI.toFloat()) * stretchAmpPx
+            val iL = baseL - stretch
+            val iR = baseR + stretch
+            val iT = pad
+            val iB = h - pad
+            val iRad = (iB - iT) / 2f
 
-        val frac = indicatorPosition - floor(indicatorPosition)
-        val stretch = sin(frac * PI.toFloat()) * dp(4f)
-        val iL = baseL - stretch
-        val iR = baseR + stretch
-        val iT = pad
-        val iB = h - pad
-        val iRad = (iB - iT) / 2f
-
-        indRect.set(iL, iT, iR, iB)
-        indPath.reset()
-        indPath.addRoundRect(indRect, iRad, iRad, Path.Direction.CW)
+            indRect.set(iL, iT, iR, iB)
+            indPath.reset()
+            indPath.addRoundRect(indRect, iRad, iRad, Path.Direction.CW)
+            lastIndPathPosition = indicatorPosition
+        }
+        val iL = indRect.left
+        val iT = indRect.top
+        val iR = indRect.right
 
         // 3. Draw indicator layers (clipped)
         canvas.withClip(indPath) {
@@ -301,12 +316,12 @@ class LiquidGlassTabBar @JvmOverloads constructor(
                 shaderMatrix.setScale(edgeW / baseTabWidth, 1f)
                 shaderMatrix.postTranslate(iL + edgeW * 0.15f, iT)
                 shader.setLocalMatrix(shaderMatrix)
-                drawRect(iL, iT, iR, iT + dp(2.5f), edgePaint)
+                drawRect(iL, iT, iR, iT + edgeHeightPx, edgePaint)
             }
 
-            val specOff = -(indicatorPosition - 1f) * dp(10f)
+            val specOff = -(indicatorPosition - 1f) * specOffsetStepPx
             val specCx = indRect.centerX() + specOff
-            val specCy = iT + dp(10f)
+            val specCy = iT + specCyOffsetPx
             specShader?.let { shader ->
                 shaderMatrix.setTranslate(specCx, specCy)
                 shader.setLocalMatrix(shaderMatrix)
@@ -314,8 +329,8 @@ class LiquidGlassTabBar @JvmOverloads constructor(
             }
 
             shimShader?.let { shader ->
-                val travel = indRect.width() + shimmerBandWidth * 2f
-                val sx = indRect.left - shimmerBandWidth + shimmerPhase * travel
+                val travel = edgeW + shimmerBandWidth * 2f
+                val sx = iL - shimmerBandWidth + shimmerPhase * travel
                 shaderMatrix.setTranslate(sx, iT)
                 shader.setLocalMatrix(shaderMatrix)
                 drawRect(indRect, shimPaint)
