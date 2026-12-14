@@ -1,30 +1,96 @@
 package com.guardianlock.app.service
 
 import android.app.Notification
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.app.usage.UsageEvents
+import android.app.usage.UsageStatsManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.content.res.Configuration
 import android.os.Build
 import android.os.IBinder
+import android.os.SystemClock
+import android.view.inputmethod.InputMethodManager
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.guardianlock.app.GuardianLockApp
 import com.guardianlock.app.R
+import com.guardianlock.app.data.PreferenceManager
 import com.guardianlock.app.security.UnlockTracker
+import com.guardianlock.app.ui.LockOverlayController
+import com.guardianlock.app.ui.LockScreenActivity
 import com.guardianlock.app.ui.PinSetupActivity
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
+/**
+ * Persistent foreground monitoring supervisor.
+ *
+ * - Keeps the persistent status notification synchronized with live protection state
+ *   (Accessibility active, UsageStats fallback active, or paused).
+ * - Automatically activates an off-main-thread `UsageStatsManager` fallback monitor
+ *   whenever [LockAccessibilityService] is inactive and Usage Access is granted, ensuring
+ *   locked apps stay protected instead of failing silently.
+ */
 class AppLockService : Service() {
+
+    companion object {
+        private const val NOTIFICATION_ID = 1
+        private const val FALLBACK_POLL_INTERVAL_MS = 500L
+        private const val FALLBACK_LOOKBACK_MS = 3_000L
+    }
+
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private lateinit var prefManager: PreferenceManager
+    private var notificationManager: NotificationManager? = null
+
+    private var fallbackOverlayController: LockOverlayController? = null
+    private val fallbackSessionEngine = ForegroundSessionEngine()
+    private var fallbackPollJob: Job? = null
+    private var fallbackLauncherJob: Job? = null
+    private var monitorJob: Job? = null
+
+    @Volatile
+    private var launcherPackages: Set<String> = emptySet()
+
+    @Volatile
+    private var imePackages: Set<String> = emptySet()
+
+    @Volatile
+    private var lastFallbackEventTs = 0L
+
+    private val activityResumedEventType: Int
+        get() = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            UsageEvents.Event.ACTIVITY_RESUMED
+        } else {
+            @Suppress("DEPRECATION")
+            UsageEvents.Event.MOVE_TO_FOREGROUND
+        }
 
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
                 Intent.ACTION_SCREEN_OFF -> {
                     UnlockTracker.isScreenOn = false
+                    fallbackLauncherJob?.cancel()
+                    fallbackLauncherJob = null
+                    fallbackSessionEngine.reset()
                     UnlockTracker.lockAll()
+                    fallbackOverlayController?.dismiss(immediate = true)
                 }
                 Intent.ACTION_SCREEN_ON,
                 Intent.ACTION_USER_PRESENT -> UnlockTracker.isScreenOn = true
@@ -34,45 +100,283 @@ class AppLockService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        prefManager = PreferenceManager.getInstance(this)
+        notificationManager = getSystemService(NotificationManager::class.java)
+        launcherPackages = resolveLauncherPackages()
+        imePackages = resolveImePackages()
+
         val filter = IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_OFF)
             addAction(Intent.ACTION_SCREEN_ON)
             addAction(Intent.ACTION_USER_PRESENT)
         }
         ContextCompat.registerReceiver(this, screenReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+
+        serviceScope.launch(Dispatchers.IO) {
+            try {
+                prefManager.prewarm()
+            } catch (_: Exception) {
+            }
+        }
+
+        observeProtectionState()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val notification = createNotification(
+            lockedCount = prefManager.configFlow.value.lockedApps.size,
+            accessibilityRunning = LockAccessibilityService.isRunning,
+            usageAccessGranted = PermissionChecker.hasUsageStatsPermission(this),
+        )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            startForeground(1, createNotification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         } else {
-            startForeground(1, createNotification())
+            startForeground(NOTIFICATION_ID, notification)
         }
+        updateFallbackPolling(LockAccessibilityService.isRunning)
         return START_STICKY
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        fallbackOverlayController?.onConfigurationChanged()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        monitorJob?.cancel()
+        fallbackPollJob?.cancel()
+        fallbackLauncherJob?.cancel()
+        fallbackOverlayController?.destroy()
+        fallbackOverlayController = null
         try {
             unregisterReceiver(screenReceiver)
         } catch (_: Exception) {
         }
+        serviceScope.cancel()
         super.onDestroy()
     }
 
-    private fun createNotification(): Notification {
+    private fun observeProtectionState() {
+        monitorJob?.cancel()
+        monitorJob = serviceScope.launch {
+            combine(
+                prefManager.configFlow,
+                LockAccessibilityService.isRunningFlow,
+            ) { snapshot, a11yRunning ->
+                snapshot.lockedApps.size to a11yRunning
+            }.collect { (lockedCount, a11yRunning) ->
+                val usageGranted = PermissionChecker.hasUsageStatsPermission(this@AppLockService)
+                notificationManager?.notify(
+                    NOTIFICATION_ID,
+                    createNotification(lockedCount, a11yRunning, usageGranted),
+                )
+                updateFallbackPolling(a11yRunning)
+            }
+        }
+    }
+
+    private fun updateFallbackPolling(accessibilityRunning: Boolean) {
+        if (accessibilityRunning) {
+            fallbackPollJob?.cancel()
+            fallbackPollJob = null
+            fallbackLauncherJob?.cancel()
+            fallbackLauncherJob = null
+            fallbackOverlayController?.dismiss(immediate = true)
+            fallbackSessionEngine.reset()
+            return
+        }
+
+        if (fallbackPollJob?.isActive == true) return
+        if (!PermissionChecker.hasUsageStatsPermission(this)) return
+
+        lastFallbackEventTs = System.currentTimeMillis()
+        fallbackPollJob = serviceScope.launch(Dispatchers.Default) {
+            val usm = getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager ?: return@launch
+            val reusableEvent = UsageEvents.Event()
+            val targetEventType = activityResumedEventType
+
+            while (isActive && !LockAccessibilityService.isRunning) {
+                delay(FALLBACK_POLL_INTERVAL_MS)
+                if (LockAccessibilityService.isRunning) break
+                if (!UnlockTracker.isScreenOn) continue
+                val lockedApps = prefManager.getLockedApps()
+                if (lockedApps.isEmpty()) continue
+                if (fallbackOverlayController?.isShowing == true ||
+                    LockScreenActivity.activeLockedPackage != null
+                ) {
+                    continue
+                }
+
+                val now = System.currentTimeMillis()
+                if (lastFallbackEventTs > now) {
+                    lastFallbackEventTs = now - FALLBACK_LOOKBACK_MS
+                }
+                val queryStart = maxOf(lastFallbackEventTs, now - FALLBACK_LOOKBACK_MS)
+                if (queryStart >= now) continue
+
+                var topPkg: String? = null
+                var topClass: String? = null
+                var latestTs = lastFallbackEventTs
+
+                try {
+                    val events = usm.queryEvents(queryStart, now)
+                    while (events != null && events.hasNextEvent()) {
+                        events.getNextEvent(reusableEvent)
+                        if (reusableEvent.eventType == targetEventType && reusableEvent.timeStamp > latestTs) {
+                            latestTs = reusableEvent.timeStamp
+                            topPkg = reusableEvent.packageName
+                            topClass = reusableEvent.className
+                        }
+                    }
+                } catch (_: Throwable) {
+                    continue
+                }
+
+                lastFallbackEventTs = latestTs
+                val pkg = topPkg ?: continue
+
+                withContext(Dispatchers.Main.immediate) {
+                    if (LockAccessibilityService.isRunning) return@withContext
+                    val activeLockPkg = fallbackOverlayController?.currentLockedPackage
+                        ?: LockScreenActivity.activeLockedPackage
+                    val action = fallbackSessionEngine.onWindowStateChanged(
+                        packageName = pkg,
+                        className = topClass,
+                        isOverlayWindow = false,
+                        visibleAppPackages = emptySet(),
+                        hasActiveTransientOverlay = false,
+                        nowMs = SystemClock.elapsedRealtime(),
+                        selfPackage = packageName,
+                        launcherPackages = launcherPackages,
+                        lockedApps = prefManager.getLockedApps(),
+                        currentlyShowingOverlayPackage = activeLockPkg,
+                        imePackages = imePackages,
+                        relockPolicy = prefManager.relockPolicy,
+                    )
+                    executeFallbackAction(action)
+                }
+            }
+        }
+    }
+
+    private fun executeFallbackAction(action: ForegroundSessionEngine.Action) {
+        when (action) {
+            ForegroundSessionEngine.Action.None -> return
+            ForegroundSessionEngine.Action.DismissOverlay -> {
+                fallbackOverlayController?.dismiss(immediate = true)
+            }
+            is ForegroundSessionEngine.Action.ShowLock -> {
+                fallbackLauncherJob?.cancel()
+                fallbackLauncherJob = null
+                showFallbackLock(action.packageName)
+            }
+            is ForegroundSessionEngine.Action.ScheduleLauncherLock -> {
+                scheduleFallbackLauncherLock(action.delayMs)
+            }
+            is ForegroundSessionEngine.Action.DismissAndScheduleLauncherLock -> {
+                fallbackOverlayController?.dismiss(immediate = true)
+                scheduleFallbackLauncherLock(action.delayMs)
+            }
+        }
+    }
+
+    private fun scheduleFallbackLauncherLock(delayMs: Long) {
+        fallbackLauncherJob?.cancel()
+        fallbackLauncherJob = serviceScope.launch {
+            delay(delayMs)
+            fallbackSessionEngine.onLauncherGraceExpired(
+                nowMs = SystemClock.elapsedRealtime(),
+                visibleAppPackages = launcherPackages,
+                hasActiveTransientOverlay = false,
+                launcherPackages = launcherPackages,
+                relockPolicy = prefManager.relockPolicy,
+            )
+        }
+    }
+
+    private fun showFallbackLock(packageName: String) {
+        val controller = fallbackOverlayController ?: LockOverlayController(
+            serviceContext = this,
+            scope = serviceScope,
+            prefManager = prefManager,
+            onBackPressed = { sendToHome() },
+        ).also { fallbackOverlayController = it }
+
+        if (controller.show(packageName)) return
+
+        val intent = Intent(this, LockScreenActivity::class.java).apply {
+            addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                    Intent.FLAG_ACTIVITY_NO_ANIMATION,
+            )
+            putExtra(LockScreenActivity.EXTRA_PACKAGE_NAME, packageName)
+        }
+        try {
+            startActivity(intent)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun sendToHome() {
+        val homeIntent = Intent(Intent.ACTION_MAIN).apply {
+            addCategory(Intent.CATEGORY_HOME)
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK
+        }
+        try {
+            startActivity(homeIntent)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun resolveLauncherPackages(): Set<String> {
+        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+        return packageManager.queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY)
+            .mapTo(HashSet()) { it.activityInfo.packageName }
+    }
+
+    private fun resolveImePackages(): Set<String> {
+        val imm = getSystemService(InputMethodManager::class.java) ?: return emptySet()
+        return imm.enabledInputMethodList.mapNotNullTo(HashSet()) { it.packageName }
+    }
+
+    private fun createNotification(
+        lockedCount: Int,
+        accessibilityRunning: Boolean,
+        usageAccessGranted: Boolean,
+    ): Notification {
         val intent = Intent(this, PinSetupActivity::class.java)
         val pendingIntent = PendingIntent.getActivity(
             this,
             0,
             intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
+        val (title, text) = when {
+            !accessibilityRunning && usageAccessGranted -> {
+                getString(R.string.notification_title_fallback) to
+                    getString(R.string.notification_text_fallback)
+            }
+            !accessibilityRunning && !usageAccessGranted -> {
+                getString(R.string.notification_title_paused) to
+                    getString(R.string.notification_text_paused)
+            }
+            lockedCount == 0 -> {
+                getString(R.string.notification_title_active) to
+                    getString(R.string.notification_text_no_apps)
+            }
+            else -> {
+                getString(R.string.notification_title_active) to
+                    resources.getQuantityString(R.plurals.notification_text_protecting, lockedCount, lockedCount)
+            }
+        }
+
         return NotificationCompat.Builder(this, GuardianLockApp.CHANNEL_ID)
-            .setContentTitle("GuardianLock Active")
-            .setContentText("Your apps are protected")
+            .setContentTitle(title)
+            .setContentText(text)
             .setSmallIcon(R.drawable.ic_lock)
             .setContentIntent(pendingIntent)
             .setOngoing(true)

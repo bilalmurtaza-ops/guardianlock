@@ -4,18 +4,19 @@ import android.app.admin.DeviceAdminReceiver
 import android.content.Context
 import android.content.Intent
 import android.widget.Toast
+import com.guardianlock.app.R
 
 class AdminReceiver : DeviceAdminReceiver() {
 
     override fun onEnabled(context: Context, intent: Intent) {
-        Toast.makeText(context, "GuardianLock uninstall protection enabled", Toast.LENGTH_SHORT).show()
+        Toast.makeText(context, context.getString(R.string.device_admin_enabled_toast), Toast.LENGTH_SHORT).show()
     }
 
     override fun onDisabled(context: Context, intent: Intent) {
-        Toast.makeText(context, "GuardianLock uninstall protection disabled", Toast.LENGTH_SHORT).show()
+        Toast.makeText(context, context.getString(R.string.device_admin_disabled_toast), Toast.LENGTH_SHORT).show()
     }
 
     override fun onDisableRequested(context: Context, intent: Intent): CharSequence {
-        return "Disabling will remove uninstall protection. Your locked apps will no longer be protected."
+        return context.getString(R.string.device_admin_disable_warning)
     }
 }
