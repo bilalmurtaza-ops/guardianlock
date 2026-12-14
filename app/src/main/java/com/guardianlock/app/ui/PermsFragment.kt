@@ -65,6 +65,7 @@ class PermsFragment : Fragment() {
 
         binding.btnDeviceAdmin.setOnClickListener {
             val component = ComponentName(ctx, AdminReceiver::class.java)
+
             @Suppress("DEPRECATION")
             val intent = Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN).apply {
                 putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, component)
