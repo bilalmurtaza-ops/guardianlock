@@ -17,7 +17,7 @@ class PackageClassifierTest {
             packageName = selfPkg,
             selfPackageName = selfPkg,
             launcherPackages = launchers,
-            lockedApps = setOf(selfPkg)
+            lockedApps = setOf(selfPkg),
         )
         assertEquals(Classification.SELF, result)
     }
@@ -28,9 +28,22 @@ class PackageClassifierTest {
             packageName = "com.sec.android.app.launcher",
             selfPackageName = selfPkg,
             launcherPackages = launchers,
-            lockedApps = emptySet()
+            lockedApps = emptySet(),
         )
         assertEquals(Classification.LAUNCHER, result)
+    }
+
+    @Test
+    fun `dynamically resolved IME packages are ALWAYS_IGNORE_SYSTEM`() {
+        val dynamicImes = setOf("org.dslul.openboard.inputmethod.latin")
+        val result = PackageClassifier.classify(
+            packageName = "org.dslul.openboard.inputmethod.latin",
+            selfPackageName = selfPkg,
+            launcherPackages = launchers,
+            lockedApps = emptySet(),
+            imePackages = dynamicImes,
+        )
+        assertEquals(Classification.ALWAYS_IGNORE_SYSTEM, result)
     }
 
     @Test
@@ -41,7 +54,7 @@ class PackageClassifierTest {
             "com.google.android.apps.search.assistant",
             "com.google.android.as",
             "com.google.android.musicsearch",
-            "com.google.android.soundsearch"
+            "com.google.android.soundsearch",
         )
         for (pkg in overlayPackages) {
             assertEquals(
@@ -51,8 +64,8 @@ class PackageClassifierTest {
                     packageName = pkg,
                     selfPackageName = selfPkg,
                     launcherPackages = launchers,
-                    lockedApps = setOf("com.instagram.android")
-                )
+                    lockedApps = setOf("com.instagram.android"),
+                ),
             )
         }
     }
@@ -64,7 +77,7 @@ class PackageClassifierTest {
             "com.google.android.apps.search.omnient.OmniActivity",
             "com.google.android.apps.search.soundsearch.SoundSearchActivity",
             "com.google.android.search.musicsearch.MusicSearchActivity",
-            "com.google.android.voiceinteraction.GsaVoiceInteractionService"
+            "com.google.android.voiceinteraction.GsaVoiceInteractionService",
         )
         for (cls in overlayClasses) {
             assertEquals(
@@ -75,12 +88,11 @@ class PackageClassifierTest {
                     className = cls,
                     selfPackageName = selfPkg,
                     launcherPackages = launchers,
-                    lockedApps = locked
-                )
+                    lockedApps = locked,
+                ),
             )
         }
 
-        // Also transparent when window inspection shows an overlay window or underlying app visible
         assertEquals(
             Classification.TRANSIENT_OVERLAY,
             PackageClassifier.classify(
@@ -89,8 +101,8 @@ class PackageClassifierTest {
                 selfPackageName = selfPkg,
                 launcherPackages = launchers,
                 lockedApps = locked,
-                isOverlayWindow = true
-            )
+                isOverlayWindow = true,
+            ),
         )
         assertEquals(
             Classification.TRANSIENT_OVERLAY,
@@ -100,8 +112,8 @@ class PackageClassifierTest {
                 selfPackageName = selfPkg,
                 launcherPackages = launchers,
                 lockedApps = locked,
-                underlyingAppStillVisible = true
-            )
+                underlyingAppStillVisible = true,
+            ),
         )
     }
 
@@ -115,7 +127,7 @@ class PackageClassifierTest {
             launcherPackages = launchers,
             lockedApps = locked,
             isOverlayWindow = false,
-            underlyingAppStillVisible = false
+            underlyingAppStillVisible = false,
         )
         assertEquals(Classification.REGULAR_APP, result)
     }
@@ -127,7 +139,7 @@ class PackageClassifierTest {
             "com.google.android.youtube",
             "com.google.android.apps.photos",
             "com.google.android.apps.messaging",
-            "com.google.android.apps.docs"
+            "com.google.android.apps.docs",
         )
         for (pkg in googleApps) {
             assertEquals(
@@ -137,8 +149,8 @@ class PackageClassifierTest {
                     packageName = pkg,
                     selfPackageName = selfPkg,
                     launcherPackages = launchers,
-                    lockedApps = googleApps.toSet()
-                )
+                    lockedApps = googleApps.toSet(),
+                ),
             )
         }
     }
@@ -149,19 +161,21 @@ class PackageClassifierTest {
             packageName = "com.android.settings",
             selfPackageName = selfPkg,
             launcherPackages = launchers,
-            lockedApps = setOf("com.android.settings")
+            lockedApps = setOf("com.android.settings"),
         )
         assertEquals(Classification.REGULAR_APP, result)
     }
 
     @Test
-    fun `samsung one ui system and overlay packages are ignored cleanly`() {
+    fun `multi-oem system and overlay packages are handled cleanly`() {
         val systemPkgs = listOf(
             "com.android.systemui",
             "com.samsung.android.honeyboard",
             "com.samsung.android.permissioncontroller",
+            "com.android.permissioncontroller",
             "com.samsung.android.incallui",
-            "android"
+            "com.android.incallui",
+            "android",
         )
         for (pkg in systemPkgs) {
             assertEquals(
@@ -171,18 +185,23 @@ class PackageClassifierTest {
                     packageName = pkg,
                     selfPackageName = selfPkg,
                     launcherPackages = launchers,
-                    lockedApps = emptySet()
-                )
+                    lockedApps = emptySet(),
+                ),
             )
         }
 
-        val oneUiOverlays = listOf(
+        val oemOverlays = listOf(
             "com.samsung.android.app.smartcapture",
             "com.samsung.android.app.cocktailbarservice",
             "com.samsung.android.game.gametools",
-            "com.samsung.android.sidegesturepad"
+            "com.samsung.android.sidegesturepad",
+            "com.android.packageinstaller",
+            "com.google.android.apps.pixel.agent",
+            "com.miui.screenshot",
+            "com.oneplus.screenshot",
+            "com.nothing.smartcenter",
         )
-        for (pkg in oneUiOverlays) {
+        for (pkg in oemOverlays) {
             assertEquals(
                 "Expected TRANSIENT_OVERLAY for $pkg",
                 Classification.TRANSIENT_OVERLAY,
@@ -190,30 +209,40 @@ class PackageClassifierTest {
                     packageName = pkg,
                     selfPackageName = selfPkg,
                     launcherPackages = launchers,
-                    lockedApps = emptySet()
-                )
+                    lockedApps = emptySet(),
+                ),
             )
         }
     }
 
     @Test
-    fun `android prefix does not falsely match unrelated packages starting with android`() {
-        val result = PackageClassifier.classify(
-            packageName = "android.fake.package",
-            selfPackageName = selfPkg,
-            launcherPackages = launchers,
-            lockedApps = emptySet()
+    fun `android exact match does not ignore third-party packages starting with android`() {
+        assertEquals(
+            Classification.ALWAYS_IGNORE_SYSTEM,
+            PackageClassifier.classify(
+                packageName = "android",
+                selfPackageName = selfPkg,
+                launcherPackages = launchers,
+                lockedApps = emptySet(),
+            ),
         )
-        // "android." IS a system prefix; "androidx.something" should be REGULAR_APP
-        assertEquals(Classification.ALWAYS_IGNORE_SYSTEM, result)
+        assertEquals(
+            Classification.REGULAR_APP,
+            PackageClassifier.classify(
+                packageName = "android.fake.package",
+                selfPackageName = selfPkg,
+                launcherPackages = launchers,
+                lockedApps = emptySet(),
+            ),
+        )
         assertEquals(
             Classification.REGULAR_APP,
             PackageClassifier.classify(
                 packageName = "androidx.benchmark",
                 selfPackageName = selfPkg,
                 launcherPackages = launchers,
-                lockedApps = emptySet()
-            )
+                lockedApps = emptySet(),
+            ),
         )
     }
 
@@ -225,8 +254,8 @@ class PackageClassifierTest {
                 packageName = "com.android.intentresolver",
                 selfPackageName = selfPkg,
                 launcherPackages = launchers,
-                lockedApps = emptySet()
-            )
+                lockedApps = emptySet(),
+            ),
         )
 
         for (pkg in listOf("com.google.android.aicore", "com.google.ar.lens", "com.google.android.apps.lens")) {
@@ -236,8 +265,8 @@ class PackageClassifierTest {
                     packageName = pkg,
                     selfPackageName = selfPkg,
                     launcherPackages = launchers,
-                    lockedApps = setOf("com.instagram.android")
-                )
+                    lockedApps = setOf("com.instagram.android"),
+                ),
             )
         }
 
@@ -246,15 +275,15 @@ class PackageClassifierTest {
             PackageClassifier.isTransientOverlayPackage(
                 packageName = "com.google.android.googlequicksearchbox",
                 className = "com.google.android.apps.gsa.velour.dynamichosts.TransparentVelvetDynamicHostActivity",
-                lockedApps = locked
-            )
+                lockedApps = locked,
+            ),
         )
         assertTrue(
             PackageClassifier.isTransientOverlayPackage(
                 packageName = "com.google.android.googlequicksearchbox",
                 className = "com.google.android.apps.search.omnient.host.activity.OmnientActivity",
-                lockedApps = locked
-            )
+                lockedApps = locked,
+            ),
         )
 
         assertTrue(PackageClassifier.isGenericUiClassName("android.widget.FrameLayout"))
