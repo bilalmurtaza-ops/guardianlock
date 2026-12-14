@@ -2,9 +2,7 @@ package com.guardianlock.app.ui
 
 import android.content.Intent
 import android.graphics.Color
-import android.os.Build
 import android.os.Bundle
-import android.view.View
 import android.view.WindowManager
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
@@ -14,43 +12,45 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.fragment.app.Fragment
 import androidx.viewpager2.adapter.FragmentStateAdapter
 import androidx.viewpager2.widget.ViewPager2
-import com.guardianlock.app.R
 import com.guardianlock.app.data.PreferenceManager
+import com.guardianlock.app.databinding.ActivityMainBinding
 import com.guardianlock.app.security.UnlockTracker
 import com.guardianlock.app.service.AppLockService
 
 class MainActivity : AppCompatActivity() {
 
+    private lateinit var binding: ActivityMainBinding
     private lateinit var prefManager: PreferenceManager
-    private lateinit var tabBar: LiquidGlassTabBar
-    private lateinit var viewPager: ViewPager2
+    private var pageChangeCallback: ViewPager2.OnPageChangeCallback? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
+            navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
         )
         super.onCreate(savedInstanceState)
 
         window.setFlags(
             WindowManager.LayoutParams.FLAG_SECURE,
-            WindowManager.LayoutParams.FLAG_SECURE
+            WindowManager.LayoutParams.FLAG_SECURE,
         )
 
         prefManager = PreferenceManager.getInstance(this)
-        setContentView(R.layout.activity_main)
+        prefManager.ensureLoadedBlocking()
+        if (!ensureAuthorized()) {
+            return
+        }
 
-        val root = findViewById<View>(R.id.mainRoot)
-        ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
+        binding = ActivityMainBinding.inflate(layoutInflater)
+        setContentView(binding.root)
+
+        ViewCompat.setOnApplyWindowInsetsListener(binding.mainRoot) { v, insets ->
             val bars = insets.getInsets(
-                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout(),
             )
             v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
             insets
         }
-
-        tabBar = findViewById(R.id.tabBar)
-        viewPager = findViewById(R.id.viewPager)
 
         setupViewPager()
         wireTabBar()
@@ -59,19 +59,43 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStart() {
         super.onStart()
-        if (prefManager.isSetupComplete && !UnlockTracker.isSelfUnlocked) {
-            if (UnlockTracker.awaitingPermissionReturn) {
-                UnlockTracker.awaitingPermissionReturn = false
-                UnlockTracker.isSelfUnlocked = true
-            } else {
-                startActivity(Intent(this, PinSetupActivity::class.java))
-                finish()
-            }
+        if (::prefManager.isInitialized) {
+            ensureAuthorized()
         }
     }
 
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations && !UnlockTracker.hasValidPermissionReturn()) {
+            UnlockTracker.revokeSelfUnlock()
+        }
+    }
+
+    override fun onDestroy() {
+        pageChangeCallback?.let { cb ->
+            if (::binding.isInitialized) {
+                binding.viewPager.unregisterOnPageChangeCallback(cb)
+            }
+        }
+        pageChangeCallback = null
+        super.onDestroy()
+    }
+
+    private fun ensureAuthorized(): Boolean {
+        if (!prefManager.isSetupComplete || UnlockTracker.isSelfUnlocked) {
+            return true
+        }
+        if (UnlockTracker.consumePermissionReturnIfValid()) {
+            UnlockTracker.isSelfUnlocked = true
+            return true
+        }
+        startActivity(Intent(this, PinSetupActivity::class.java))
+        finish()
+        return false
+    }
+
     private fun setupViewPager() {
-        viewPager.adapter = object : FragmentStateAdapter(this) {
+        binding.viewPager.adapter = object : FragmentStateAdapter(this) {
             override fun getItemCount() = 3
             override fun createFragment(position: Int): Fragment = when (position) {
                 0 -> AppsFragment()
@@ -79,51 +103,51 @@ class MainActivity : AppCompatActivity() {
                 else -> AuthFragment()
             }
         }
-        viewPager.offscreenPageLimit = 2
+        binding.viewPager.offscreenPageLimit = 2
 
-        viewPager.registerOnPageChangeCallback(object : ViewPager2.OnPageChangeCallback() {
+        val callback = object : ViewPager2.OnPageChangeCallback() {
             override fun onPageScrolled(
-                position: Int, positionOffset: Float, positionOffsetPixels: Int
+                position: Int,
+                positionOffset: Float,
+                positionOffsetPixels: Int,
             ) {
-                tabBar.indicatorPosition = position + positionOffset
+                binding.tabBar.indicatorPosition = position + positionOffset
             }
-        })
+        }
+        pageChangeCallback = callback
+        binding.viewPager.registerOnPageChangeCallback(callback)
+        binding.tabBar.indicatorPosition = binding.viewPager.currentItem.toFloat()
     }
 
     private fun wireTabBar() {
-        tabBar.onTabSelected = { index ->
-            viewPager.setCurrentItem(index, true)
+        binding.tabBar.onTabSelected = { index ->
+            binding.viewPager.setCurrentItem(index, true)
         }
 
-        tabBar.onDragStart = {
-            if (!viewPager.isFakeDragging) {
-                viewPager.beginFakeDrag()
+        binding.tabBar.onDragStart = {
+            if (!binding.viewPager.isFakeDragging) {
+                binding.viewPager.beginFakeDrag()
             }
         }
-        tabBar.onDragBy = { deltaTabBarPx ->
-            if (viewPager.isFakeDragging) {
-                val pageW = viewPager.width.toFloat()
-                val tabW = tabBar.tabSlotWidth
+        binding.tabBar.onDragBy = { deltaTabBarPx ->
+            if (binding.viewPager.isFakeDragging) {
+                val pageW = binding.viewPager.width.toFloat()
+                val tabW = binding.tabBar.tabSlotWidth
                 if (tabW > 0f) {
-                    viewPager.fakeDragBy(-deltaTabBarPx * (pageW / tabW))
+                    binding.viewPager.fakeDragBy(-deltaTabBarPx * (pageW / tabW))
                 }
             }
         }
-        tabBar.onDragEnd = {
-            if (viewPager.isFakeDragging) {
-                viewPager.endFakeDrag()
+        binding.tabBar.onDragEnd = {
+            if (binding.viewPager.isFakeDragging) {
+                binding.viewPager.endFakeDrag()
             }
         }
     }
 
     private fun startLockService() {
         try {
-            val intent = Intent(this, AppLockService::class.java)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                startForegroundService(intent)
-            } else {
-                startService(intent)
-            }
+            startForegroundService(Intent(this, AppLockService::class.java))
         } catch (_: Exception) {
         }
     }

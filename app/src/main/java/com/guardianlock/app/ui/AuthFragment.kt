@@ -1,155 +1,283 @@
 package com.guardianlock.app.ui
 
 import android.os.Bundle
+import android.text.InputFilter
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
-import android.widget.EditText
-import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.lifecycleScope
 import com.guardianlock.app.R
 import com.guardianlock.app.data.PreferenceManager
-import com.guardianlock.app.security.LockoutPolicy
+import com.guardianlock.app.databinding.FragmentAuthBinding
+import com.guardianlock.app.security.LockoutOutcome
+import com.guardianlock.app.security.PinValidator
+import com.guardianlock.app.security.RelockPolicy
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 class AuthFragment : Fragment() {
 
-    private lateinit var prefManager: PreferenceManager
-    private lateinit var currentPinInput: EditText
-    private lateinit var newPinInput: EditText
-    private lateinit var confirmPinInput: EditText
-    private lateinit var messageContainer: LinearLayout
-    private lateinit var message: TextView
-    private lateinit var btnSave: View
-    private lateinit var winkToggle: PremiumToggle
-    private lateinit var hapticToggle: PremiumToggle
+    private var _binding: FragmentAuthBinding? = null
+    private val binding get() = _binding!!
 
+    private lateinit var prefManager: PreferenceManager
+    private var selectedNewPinLength: Int = PinValidator.DEFAULT_PIN_LENGTH
     private var isSaving = false
 
+    private enum class MessageTone { ERROR, INFO, SUCCESS }
+
     override fun onCreateView(
-        inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?
-    ): View = inflater.inflate(R.layout.fragment_auth, container, false)
+        inflater: LayoutInflater,
+        container: ViewGroup?,
+        savedInstanceState: Bundle?,
+    ): View {
+        _binding = FragmentAuthBinding.inflate(inflater, container, false)
+        return binding.root
+    }
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
         prefManager = PreferenceManager.getInstance(requireContext())
+        selectedNewPinLength = prefManager.pinLength
 
-        currentPinInput = view.findViewById(R.id.currentPinInput)
-        newPinInput = view.findViewById(R.id.newPinInput)
-        confirmPinInput = view.findViewById(R.id.confirmPinInput)
-        messageContainer = view.findViewById(R.id.changePinMessageContainer)
-        message = view.findViewById(R.id.changePinMessage)
-        btnSave = view.findViewById(R.id.btnSavePin)
-        winkToggle = view.findViewById(R.id.winkToggle)
-        hapticToggle = view.findViewById(R.id.hapticToggle)
+        syncInputMaxLengths()
+        setupNewPinLengthPills()
+        setupRelockPolicyPills()
+        setupToggles()
 
-        winkToggle.isChecked = prefManager.isWinkAnimationEnabled
-        winkToggle.onCheckedChangeListener = { isChecked ->
+        binding.btnSavePin.setOnClickListener { attemptChangePin() }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (_binding != null) {
+            syncInputMaxLengths()
+            renderRelockPolicyPills()
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        clearPinInputs()
+    }
+
+    override fun onDestroyView() {
+        clearPinInputs()
+        _binding = null
+        super.onDestroyView()
+    }
+
+    private fun setupNewPinLengthPills() {
+        binding.authPinLength4.setOnClickListener { setNewPinLength(4) }
+        binding.authPinLength6.setOnClickListener { setNewPinLength(6) }
+        renderNewPinLengthPills()
+    }
+
+    private fun setNewPinLength(length: Int) {
+        if (length !in PinValidator.SUPPORTED_LENGTHS || selectedNewPinLength == length) return
+        selectedNewPinLength = length
+        syncInputMaxLengths()
+        renderNewPinLengthPills()
+    }
+
+    private fun syncInputMaxLengths() {
+        val b = _binding ?: return
+        val currentLength = prefManager.pinLength
+        b.currentPinInput.filters = arrayOf(InputFilter.LengthFilter(currentLength))
+        val newFilters = arrayOf(InputFilter.LengthFilter(selectedNewPinLength))
+        b.newPinInput.filters = newFilters
+        b.confirmPinInput.filters = newFilters
+    }
+
+    private fun renderNewPinLengthPills() {
+        val b = _binding ?: return
+        stylePill(b.authPinLength4, selected = selectedNewPinLength == 4)
+        stylePill(b.authPinLength6, selected = selectedNewPinLength == 6)
+    }
+
+    private fun setupRelockPolicyPills() {
+        binding.relockImmediate.setOnClickListener { updateRelockPolicy(RelockPolicy.IMMEDIATE) }
+        binding.relock15s.setOnClickListener { updateRelockPolicy(RelockPolicy.GRACE_15_SECONDS) }
+        binding.relock60s.setOnClickListener { updateRelockPolicy(RelockPolicy.GRACE_60_SECONDS) }
+        binding.relockScreenOff.setOnClickListener { updateRelockPolicy(RelockPolicy.ON_SCREEN_OFF_ONLY) }
+        renderRelockPolicyPills()
+    }
+
+    private fun updateRelockPolicy(policy: RelockPolicy) {
+        prefManager.relockPolicy = policy
+        renderRelockPolicyPills()
+    }
+
+    private fun renderRelockPolicyPills() {
+        val b = _binding ?: return
+        val active = prefManager.relockPolicy
+        stylePill(b.relockImmediate, selected = active == RelockPolicy.IMMEDIATE)
+        stylePill(b.relock15s, selected = active == RelockPolicy.GRACE_15_SECONDS)
+        stylePill(b.relock60s, selected = active == RelockPolicy.GRACE_60_SECONDS)
+        stylePill(b.relockScreenOff, selected = active == RelockPolicy.ON_SCREEN_OFF_ONLY)
+    }
+
+    private fun stylePill(view: TextView, selected: Boolean) {
+        val ctx = context ?: return
+        if (selected) {
+            view.setBackgroundResource(R.drawable.bg_permission_button)
+            view.setTextColor(ctx.getColor(R.color.text_primary))
+        } else {
+            view.background = null
+            view.setTextColor(ctx.getColor(R.color.text_secondary))
+        }
+    }
+
+    private fun setupToggles() {
+        val haptics = prefManager.isHapticFeedbackEnabled
+        binding.winkToggle.isHapticEnabled = haptics
+        binding.winkToggle.isChecked = prefManager.isWinkAnimationEnabled
+        binding.winkToggle.onCheckedChangeListener = { isChecked ->
             prefManager.isWinkAnimationEnabled = isChecked
         }
 
-        hapticToggle.isChecked = prefManager.isHapticFeedbackEnabled
-        hapticToggle.onCheckedChangeListener = { isChecked ->
+        binding.hapticToggle.isHapticEnabled = haptics
+        binding.hapticToggle.isChecked = haptics
+        binding.hapticToggle.onCheckedChangeListener = { isChecked ->
             prefManager.isHapticFeedbackEnabled = isChecked
+            binding.winkToggle.isHapticEnabled = isChecked
+            binding.hapticToggle.isHapticEnabled = isChecked
         }
-
-        btnSave.setOnClickListener { attemptChangePIN() }
     }
 
-    private fun attemptChangePIN() {
+    private fun attemptChangePin() {
         if (isSaving) return
 
-        val remainingLockoutMs = (prefManager.lockoutUntil - System.currentTimeMillis())
-            .coerceAtMost(LockoutPolicy.LONG_LOCKOUT_MS)
+        val remainingLockoutMs = prefManager.lockoutManager.remainingLockoutMs()
         if (remainingLockoutMs > 0L) {
-            val secs = (remainingLockoutMs / 1000L).toInt() + 1
-            showMessage("Too many attempts. Try again in ${secs}s", isError = true)
+            showMessage(formatLockoutMessage(remainingLockoutMs), MessageTone.ERROR)
             return
         }
 
-        val current = currentPinInput.text.toString()
-        val newPin = newPinInput.text.toString()
-        val confirm = confirmPinInput.text.toString()
+        val current = binding.currentPinInput.text?.toString().orEmpty()
+        val newPin = binding.newPinInput.text?.toString().orEmpty()
+        val confirm = binding.confirmPinInput.text?.toString().orEmpty()
+        val expectedCurrentLength = prefManager.pinLength
 
-        if (current.length != 4) {
-            showMessage("Enter your current 4-digit PIN", isError = true)
-            return
-        }
-        if (newPin.length != 4) {
-            showMessage("New PIN must be 4 digits", isError = true)
-            return
-        }
-        if (newPin != confirm) {
-            showMessage("PINs do not match", isError = true)
-            return
-        }
-        if (newPin == current) {
-            showMessage("New PIN must be different from current", isError = true)
+        val validation = PinValidator.validatePinChange(
+            currentPin = current,
+            expectedCurrentLength = expectedCurrentLength,
+            newPin = newPin,
+            confirmPin = confirm,
+            expectedNewLength = selectedNewPinLength,
+        )
+        if (validation is PinValidator.ValidationResult.Invalid) {
+            val errMsg = when (validation.reason) {
+                PinValidator.InvalidReason.INVALID_LENGTH -> {
+                    if (current.length != expectedCurrentLength) {
+                        getString(R.string.auth_err_current_length, expectedCurrentLength)
+                    } else {
+                        getString(R.string.auth_err_new_length, selectedNewPinLength)
+                    }
+                }
+                PinValidator.InvalidReason.NON_DIGIT_CHARACTERS -> getString(R.string.auth_err_digits_only)
+                PinValidator.InvalidReason.MISMATCH -> getString(R.string.auth_err_mismatch)
+                PinValidator.InvalidReason.SAME_AS_CURRENT -> getString(R.string.auth_err_same_as_current)
+            }
+            showMessage(errMsg, MessageTone.ERROR)
             return
         }
 
         isSaving = true
-        btnSave.isEnabled = false
-        btnSave.alpha = 0.5f
-        showMessage("Verifying…", isError = false)
+        binding.btnSavePin.isEnabled = false
+        binding.btnSavePin.alpha = 0.5f
+        showMessage(getString(R.string.auth_verifying), MessageTone.INFO)
 
         viewLifecycleOwner.lifecycleScope.launch {
-            val isCorrect = try {
-                withContext(Dispatchers.Default) {
-                    val ok = prefManager.verifyPin(current)
-                    if (ok) {
+            var verified = false
+            var saveError = false
+            try {
+                verified = withContext(Dispatchers.Default) {
+                    prefManager.verifyPinAndUpgradeIfNeeded(current)
+                }
+                if (verified) {
+                    withContext(Dispatchers.Default) {
                         prefManager.savePin(newPin)
                     }
-                    ok
                 }
             } catch (_: Exception) {
-                false
+                saveError = true
+            } finally {
+                isSaving = false
+                _binding?.let { b ->
+                    b.btnSavePin.isEnabled = true
+                    b.btnSavePin.alpha = 1f
+                }
             }
 
-            isSaving = false
-            btnSave.isEnabled = true
-            btnSave.alpha = 1f
+            if (_binding == null) return@launch
 
-            if (isCorrect) {
-                prefManager.failedAttempts = 0
-                prefManager.lockoutUntil = 0L
-                showMessage("PIN changed successfully", isError = false)
-                currentPinInput.text.clear()
-                newPinInput.text.clear()
-                confirmPinInput.text.clear()
-            } else {
-                val attempts = prefManager.failedAttempts + 1
-                prefManager.failedAttempts = attempts
-                val lockoutMs = LockoutPolicy.lockoutDurationMs(attempts)
-                if (lockoutMs != null) {
-                    prefManager.lockoutUntil = System.currentTimeMillis() + lockoutMs
-                    val secs = (lockoutMs / 1000L).toInt()
-                    showMessage("Too many attempts. Try again in ${secs}s", isError = true)
-                } else {
-                    val remaining = LockoutPolicy.ATTEMPTS_FOR_SHORT_LOCKOUT - attempts
-                    showMessage("Current PIN is incorrect ($remaining left)", isError = true)
+            when {
+                saveError && verified -> {
+                    showMessage(getString(R.string.auth_err_save_failed), MessageTone.ERROR)
+                }
+                verified -> {
+                    prefManager.lockoutManager.resetOnSuccess()
+                    syncInputMaxLengths()
+                    showMessage(getString(R.string.auth_pin_changed), MessageTone.SUCCESS)
+                    clearPinInputs()
+                }
+                else -> {
+                    when (val outcome = prefManager.lockoutManager.recordFailedAttempt()) {
+                        is LockoutOutcome.LockedOut -> {
+                            showMessage(formatLockoutMessage(outcome.durationMs), MessageTone.ERROR)
+                        }
+                        is LockoutOutcome.Failed -> {
+                            showMessage(
+                                getString(R.string.auth_err_wrong_current, outcome.attemptsRemaining),
+                                MessageTone.ERROR,
+                            )
+                        }
+                    }
                 }
             }
         }
     }
 
-    private fun showMessage(text: String, isError: Boolean) {
-        message.text = text
-        val ctx = requireContext()
-        if (isError) {
-            message.setTextColor(ctx.getColor(R.color.error))
-            messageContainer.setBackgroundResource(R.drawable.bg_error_red)
-        } else if (text.contains("Verifying", ignoreCase = true)) {
-            message.setTextColor(ctx.getColor(R.color.accent_orange))
-            messageContainer.setBackgroundResource(R.drawable.bg_error_orange)
-        } else {
-            message.setTextColor(ctx.getColor(R.color.accent_green))
-            messageContainer.setBackgroundResource(R.drawable.bg_status_green)
+    private fun clearPinInputs() {
+        _binding?.let { b ->
+            b.currentPinInput.text?.clear()
+            b.newPinInput.text?.clear()
+            b.confirmPinInput.text?.clear()
         }
-        messageContainer.visibility = View.VISIBLE
+    }
+
+    private fun formatLockoutMessage(durationMs: Long): String {
+        val totalSecs = (durationMs / 1000L).toInt().coerceAtLeast(1)
+        val formatted = if (totalSecs >= 60) {
+            getString(R.string.pin_duration_minutes, totalSecs / 60, totalSecs % 60)
+        } else {
+            getString(R.string.pin_duration_seconds, totalSecs)
+        }
+        return getString(R.string.pin_lockout_countdown, formatted)
+    }
+
+    private fun showMessage(text: String, tone: MessageTone) {
+        val ctx = context ?: return
+        val b = _binding ?: return
+        b.changePinMessage.text = text
+        when (tone) {
+            MessageTone.ERROR -> {
+                b.changePinMessage.setTextColor(ctx.getColor(R.color.error))
+                b.changePinMessage.setBackgroundResource(R.drawable.bg_error_red)
+            }
+            MessageTone.INFO -> {
+                b.changePinMessage.setTextColor(ctx.getColor(R.color.accent_orange))
+                b.changePinMessage.setBackgroundResource(R.drawable.bg_error_orange)
+            }
+            MessageTone.SUCCESS -> {
+                b.changePinMessage.setTextColor(ctx.getColor(R.color.accent_green))
+                b.changePinMessage.setBackgroundResource(R.drawable.bg_status_green)
+            }
+        }
+        b.changePinMessage.visibility = View.VISIBLE
     }
 }

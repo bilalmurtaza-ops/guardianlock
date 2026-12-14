@@ -19,16 +19,18 @@ import android.widget.FrameLayout
 /**
  * Full-screen overlay that plays a fast, 120Hz-tuned wink success animation.
  *
- * Trigger via [play]; safely cancel via [cancel].
+ * Allocates its GPU hardware layer strictly while playing and releases it on
+ * completion or [cancel] to avoid holding idle VRAM between locks, while
+ * respecting the system Reduce Motion setting ([ValueAnimator.areAnimatorsEnabled]).
  */
 class WelcomeAnimationView @JvmOverloads constructor(
     context: Context,
-    attrs: AttributeSet? = null
+    attrs: AttributeSet? = null,
 ) : FrameLayout(context, attrs) {
 
     private inner class WinkFaceView(ctx: Context) : View(ctx) {
 
-        /** 0 → both eyes open · 1 → left eye fully winked */
+        /** 0 -> both eyes open · 1 -> left eye fully winked */
         var winkProgress: Float = 0f
             set(v) {
                 field = v.coerceIn(0f, 1f)
@@ -107,7 +109,6 @@ class WelcomeAnimationView @JvmOverloads constructor(
 
     init {
         setBackgroundColor(Color.argb(255, 5, 5, 8))
-        setLayerType(LAYER_TYPE_HARDWARE, null)
 
         faceView = WinkFaceView(context).apply {
             alpha = 0f
@@ -124,7 +125,12 @@ class WelcomeAnimationView @JvmOverloads constructor(
 
     fun play(onEnd: () -> Unit) {
         cancel()
+        if (!ValueAnimator.areAnimatorsEnabled()) {
+            onEnd()
+            return
+        }
         cancelled = false
+        setLayerType(LAYER_TYPE_HARDWARE, null)
         visibility = VISIBLE
         alpha = 1f
 
@@ -154,6 +160,7 @@ class WelcomeAnimationView @JvmOverloads constructor(
         exitRunnable = null
         faceView.animate().cancel()
         animate().cancel()
+        setLayerType(LAYER_TYPE_NONE, null)
         visibility = GONE
     }
 
@@ -163,14 +170,16 @@ class WelcomeAnimationView @JvmOverloads constructor(
             startDelay = 40
             interpolator = DecelerateInterpolator(1.5f)
             addUpdateListener { faceView.winkProgress = animatedValue as Float }
-            addListener(object : AnimatorListenerAdapter() {
-                override fun onAnimationEnd(animation: Animator) {
-                    if (cancelled) return
-                    val runnable = Runnable { if (!cancelled) exitAndFinish(onEnd) }
-                    exitRunnable = runnable
-                    postDelayed(runnable, 130)
-                }
-            })
+            addListener(
+                object : AnimatorListenerAdapter() {
+                    override fun onAnimationEnd(animation: Animator) {
+                        if (cancelled) return
+                        val runnable = Runnable { if (!cancelled) exitAndFinish(onEnd) }
+                        exitRunnable = runnable
+                        postDelayed(runnable, 130)
+                    }
+                },
+            )
         }
         winkAnimator?.start()
     }
@@ -182,6 +191,7 @@ class WelcomeAnimationView @JvmOverloads constructor(
             .setDuration(150)
             .setInterpolator(AccelerateInterpolator(1.7f))
             .withEndAction {
+                setLayerType(LAYER_TYPE_NONE, null)
                 visibility = GONE
                 if (!cancelled) onEnd()
             }

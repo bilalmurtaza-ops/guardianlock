@@ -13,6 +13,9 @@ import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.TextView
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
+import androidx.annotation.RequiresApi
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import com.guardianlock.app.R
@@ -26,23 +29,64 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * Instant WindowManager-backed lock screen overlay.
+ * Instant `WindowManager`-backed lock screen overlay.
  *
  * Pre-inflates the PIN screen once and attaches it directly via
  * [WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY] — eliminating Activity
- * Manager launch/transition latency so the lock screen appears on frame 1.
+ * Manager launch latency so the lock screen appears on frame 1, while supporting
+ * API 33+ Predictive Back and hardware keyboards.
  */
 class LockOverlayController(
     private val serviceContext: Context,
     private val scope: CoroutineScope,
     private val prefManager: PreferenceManager,
-    private val onBackPressed: () -> Unit
+    private val onBackPressed: () -> Unit,
 ) {
+
+    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    private class PredictiveBackHelper(
+        private val host: View,
+        private val onBack: () -> Unit,
+    ) {
+        private val callback = OnBackInvokedCallback { onBack() }
+
+        fun register() {
+            host.findOnBackInvokedDispatcher()?.registerOnBackInvokedCallback(
+                OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                callback,
+            )
+        }
+
+        fun unregister() {
+            host.findOnBackInvokedDispatcher()?.unregisterOnBackInvokedCallback(callback)
+        }
+    }
 
     private class OverlayContainer(
         context: Context,
-        private val onBack: () -> Unit
+        private val onBack: () -> Unit,
+        private val onKeyEvent: (KeyEvent) -> Boolean,
     ) : FrameLayout(context) {
+
+        private var predictiveBackHelper: Any? = null
+
+        override fun onAttachedToWindow() {
+            super.onAttachedToWindow()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val helper = PredictiveBackHelper(this, onBack)
+                helper.register()
+                predictiveBackHelper = helper
+            }
+        }
+
+        override fun onDetachedFromWindow() {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                (predictiveBackHelper as? PredictiveBackHelper)?.unregister()
+                predictiveBackHelper = null
+            }
+            super.onDetachedFromWindow()
+        }
+
         override fun dispatchKeyEvent(event: KeyEvent): Boolean {
             if (event.keyCode == KeyEvent.KEYCODE_BACK) {
                 if (event.action == KeyEvent.ACTION_DOWN) return true
@@ -51,6 +95,7 @@ class LockOverlayController(
                     return true
                 }
             }
+            if (onKeyEvent(event)) return true
             return super.dispatchKeyEvent(event)
         }
     }
@@ -70,6 +115,7 @@ class LockOverlayController(
     private var isUnlocking = false
     private var metadataJob: Job? = null
 
+    @Volatile
     var currentLockedPackage: String? = null
         private set
 
@@ -82,7 +128,7 @@ class LockOverlayController(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_SECURE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-            PixelFormat.TRANSLUCENT
+            PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.CENTER
             windowAnimations = 0
@@ -102,6 +148,10 @@ class LockOverlayController(
     /** Pre-inflates views and wires numpad listeners ahead of time for zero first-lock latency. */
     fun prewarm() {
         ensureInflated()
+    }
+
+    fun onConfigurationChanged() {
+        container?.requestApplyInsets()
     }
 
     /**
@@ -125,6 +175,7 @@ class LockOverlayController(
         welcomeOverlay?.alpha = 1f
         lockRootScroll?.visibility = View.VISIBLE
 
+        pinPad?.setPinLength(prefManager.pinLength)
         pinPad?.resetForNewEntry()
         pinPad?.resumeLockoutCountdownIfNeeded()
         bindAppInfo(packageName)
@@ -179,11 +230,16 @@ class LockOverlayController(
     private fun ensureInflated() {
         if (container != null) return
 
-        val rootContainer = OverlayContainer(themedContext) {
-            dismiss(immediate = true)
-            onBackPressed()
-        }.apply {
+        val rootContainer = OverlayContainer(
+            context = themedContext,
+            onBack = {
+                dismiss(immediate = true)
+                onBackPressed()
+            },
+            onKeyEvent = { event -> pinPad?.handleKeyEvent(event) ?: false },
+        ).apply {
             isFocusableInTouchMode = true
+            setBackgroundColor(themedContext.getColor(R.color.background))
         }
 
         val lockView = LayoutInflater.from(themedContext)
@@ -191,7 +247,7 @@ class LockOverlayController(
 
         ViewCompat.setOnApplyWindowInsetsListener(lockView) { v, insets ->
             val bars = insets.getInsets(
-                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout(),
             )
             v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
             insets
@@ -203,15 +259,15 @@ class LockOverlayController(
             lockView,
             FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT
-            )
+                FrameLayout.LayoutParams.MATCH_PARENT,
+            ),
         )
         rootContainer.addView(
             overlay,
             FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT
-            )
+                FrameLayout.LayoutParams.MATCH_PARENT,
+            ),
         )
 
         val controller = PinPadController(
@@ -221,7 +277,7 @@ class LockOverlayController(
             prefManager = prefManager,
             completeDelayMs = 0L,
             isHostAlive = { isAttached },
-            onPinEntered = { pin -> pinPad?.verifyStoredPin(pin, onSuccess = ::handleUnlockSuccess) }
+            onPinEntered = { pin -> pinPad?.verifyStoredPin(pin, onSuccess = ::handleUnlockSuccess) },
         )
         controller.setupNumPad()
 
@@ -242,7 +298,7 @@ class LockOverlayController(
             return
         }
 
-        appNameText?.text = "Locked App"
+        appNameText?.text = themedContext.getString(R.string.fallback_locked_app)
         appIconView?.setImageDrawable(null)
         metadataJob = scope.launch {
             val meta = withContext(Dispatchers.IO) {

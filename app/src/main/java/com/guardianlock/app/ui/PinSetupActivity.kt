@@ -3,18 +3,22 @@ package com.guardianlock.app.ui
 import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
+import android.view.KeyEvent
 import android.view.View
 import android.view.WindowManager
 import android.widget.TextView
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.lifecycleScope
 import com.guardianlock.app.R
 import com.guardianlock.app.data.PreferenceManager
+import com.guardianlock.app.databinding.ActivityPinSetupBinding
+import com.guardianlock.app.security.PinValidator
 import com.guardianlock.app.security.UnlockTracker
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -22,90 +26,64 @@ import kotlinx.coroutines.withContext
 
 class PinSetupActivity : AppCompatActivity() {
 
-    private companion object {
-        const val STATE_FIRST_PIN = "state_first_pin"
-        const val STATE_CONFIRM_MODE = "state_confirm_mode"
-    }
-
+    private val viewModel: PinSetupViewModel by viewModels()
+    private lateinit var binding: ActivityPinSetupBinding
     private lateinit var prefManager: PreferenceManager
     private lateinit var pinPad: PinPadController
-    private lateinit var titleText: TextView
-    private lateinit var subtitleText: TextView
 
-    private var firstPin: String? = null
-    private var isConfirmMode = false
     private var isVerifyMode = false
     private var isSavingPin = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
+            navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
         )
         super.onCreate(savedInstanceState)
 
-        // Prevent screenshots for security
+        // Prevent screenshots and Recents previews for security.
         window.setFlags(
             WindowManager.LayoutParams.FLAG_SECURE,
-            WindowManager.LayoutParams.FLAG_SECURE
+            WindowManager.LayoutParams.FLAG_SECURE,
         )
 
-        setContentView(R.layout.activity_pin_setup)
+        binding = ActivityPinSetupBinding.inflate(layoutInflater)
+        setContentView(binding.root)
 
-        val rootScroll = findViewById<View>(R.id.setupRootScroll)
-        ViewCompat.setOnApplyWindowInsetsListener(rootScroll) { v, insets ->
+        ViewCompat.setOnApplyWindowInsetsListener(binding.setupRootScroll) { v, insets ->
             val bars = insets.getInsets(
-                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout(),
             )
             v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
             insets
         }
 
         prefManager = PreferenceManager.getInstance(this)
-        titleText = findViewById(R.id.titleText)
-        subtitleText = findViewById(R.id.subtitleText)
-
+        prefManager.ensureLoadedBlocking()
         isVerifyMode = prefManager.isSetupComplete
-        if (!isVerifyMode && savedInstanceState != null) {
-            firstPin = savedInstanceState.getString(STATE_FIRST_PIN)
-            isConfirmMode = savedInstanceState.getBoolean(STATE_CONFIRM_MODE, false)
+
+        if (prefManager.storageWasReset && !isVerifyMode) {
+            binding.storageResetBanner.visibility = View.VISIBLE
         }
+
+        val activePinLength = if (isVerifyMode) prefManager.pinLength else viewModel.selectedPinLength
 
         pinPad = PinPadController(
             context = this,
-            rootView = rootScroll,
+            rootView = binding.setupRootScroll,
             scope = lifecycleScope,
             prefManager = prefManager,
             lockoutGateEnabled = { isVerifyMode },
             completeDelayMs = if (isVerifyMode) 0L else 70L,
             isHostAlive = { !isFinishing && !isDestroyed },
-            onPinEntered = ::onPinEntered
+            onPinEntered = ::onPinEntered,
         )
+        pinPad.setPinLength(activePinLength)
         pinPad.setupNumPad()
+
+        setupPinLengthSelector()
         setupBackHandler()
-
-        when {
-            isVerifyMode -> {
-                titleText.text = "Enter PIN"
-                subtitleText.text = "Enter your PIN to continue"
-            }
-            isConfirmMode -> {
-                titleText.text = "Confirm PIN"
-                subtitleText.text = "Enter the same PIN again"
-            }
-            else -> {
-                titleText.text = "Create PIN"
-                subtitleText.text = "Set a 4-digit PIN to protect your apps"
-            }
-        }
-    }
-
-    override fun onSaveInstanceState(outState: Bundle) {
-        super.onSaveInstanceState(outState)
-        if (!isVerifyMode) {
-            outState.putString(STATE_FIRST_PIN, firstPin)
-            outState.putBoolean(STATE_CONFIRM_MODE, isConfirmMode)
-        }
+        renderModeHeader()
     }
 
     override fun onResume() {
@@ -114,65 +92,142 @@ class PinSetupActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
-        pinPad.destroy()
+        if (::pinPad.isInitialized) {
+            pinPad.destroy()
+        }
         super.onDestroy()
     }
 
-    private fun setupBackHandler() {
-        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
-            override fun handleOnBackPressed() {
-                if (isVerifyMode) {
-                    val homeIntent = Intent(Intent.ACTION_MAIN).apply {
-                        addCategory(Intent.CATEGORY_HOME)
-                        flags = Intent.FLAG_ACTIVITY_NEW_TASK
-                    }
-                    startActivity(homeIntent)
-                } else if (isConfirmMode) {
-                    isConfirmMode = false
-                    firstPin = null
-                    titleText.text = "Create PIN"
-                    subtitleText.text = "Set a 4-digit PIN to protect your apps"
-                    pinPad.resetPin()
-                    pinPad.hideError()
-                } else {
-                    finish()
-                }
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (::pinPad.isInitialized && pinPad.handleKeyEvent(event)) {
+            return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    private fun setupPinLengthSelector() {
+        binding.btnPinLength4.setOnClickListener { updateSelectedPinLength(4) }
+        binding.btnPinLength6.setOnClickListener { updateSelectedPinLength(6) }
+        renderPinLengthPills()
+    }
+
+    private fun updateSelectedPinLength(length: Int) {
+        if (isVerifyMode || viewModel.isConfirmMode || viewModel.selectedPinLength == length) return
+        viewModel.setSelectedPinLength(length)
+        pinPad.setPinLength(length)
+        pinPad.hideError()
+        renderPinLengthPills()
+        renderModeHeader()
+    }
+
+    private fun renderPinLengthPills() {
+        val len = viewModel.selectedPinLength
+        styleSegmentedPill(binding.btnPinLength4, selected = len == 4)
+        styleSegmentedPill(binding.btnPinLength6, selected = len == 6)
+    }
+
+    private fun styleSegmentedPill(view: TextView, selected: Boolean) {
+        if (selected) {
+            view.setBackgroundResource(R.drawable.bg_permission_button)
+            view.setTextColor(getColor(R.color.text_primary))
+        } else {
+            view.background = null
+            view.setTextColor(getColor(R.color.text_secondary))
+        }
+    }
+
+    private fun renderModeHeader() {
+        val len = viewModel.selectedPinLength
+        when {
+            isVerifyMode -> {
+                binding.pinLengthSelector.visibility = View.GONE
+                binding.titleText.setText(R.string.pin_setup_verify_title)
+                binding.subtitleText.setText(R.string.pin_setup_verify_subtitle)
             }
-        })
+            viewModel.isConfirmMode -> {
+                binding.pinLengthSelector.visibility = View.GONE
+                binding.titleText.setText(R.string.pin_setup_confirm_title)
+                binding.subtitleText.text = getString(R.string.pin_setup_confirm_subtitle, len)
+            }
+            else -> {
+                binding.pinLengthSelector.visibility = View.VISIBLE
+                binding.titleText.setText(R.string.pin_setup_create_title)
+                binding.subtitleText.text = getString(R.string.pin_setup_create_subtitle, len)
+            }
+        }
+    }
+
+    private fun setupBackHandler() {
+        onBackPressedDispatcher.addCallback(
+            this,
+            object : OnBackPressedCallback(true) {
+                override fun handleOnBackPressed() {
+                    if (isVerifyMode) {
+                        val homeIntent = Intent(Intent.ACTION_MAIN).apply {
+                            addCategory(Intent.CATEGORY_HOME)
+                            flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                        }
+                        startActivity(homeIntent)
+                    } else if (viewModel.isConfirmMode) {
+                        viewModel.resetToCreate()
+                        renderModeHeader()
+                        pinPad.resetPin()
+                        pinPad.hideError()
+                    } else {
+                        finish()
+                    }
+                }
+            },
+        )
     }
 
     private fun onPinEntered(pin: String) {
         if (isSavingPin) return
         when {
             isVerifyMode -> pinPad.verifyStoredPin(pin, onSuccess = ::navigateToMain)
-            isConfirmMode -> confirmNewPin(pin)
+            viewModel.isConfirmMode -> confirmNewPin(pin)
             else -> {
-                firstPin = pin
-                isConfirmMode = true
-                titleText.text = "Confirm PIN"
-                subtitleText.text = "Enter the same PIN again"
+                viewModel.beginConfirm(pin)
+                renderModeHeader()
                 pinPad.resetPin()
+                if (PinValidator.isWeakPin(pin)) {
+                    pinPad.showError(getString(R.string.pin_setup_weak_warning), isWarning = true)
+                } else {
+                    pinPad.hideError()
+                }
             }
         }
     }
 
     private fun confirmNewPin(pin: String) {
-        if (pin == firstPin) {
+        if (viewModel.matchesFirstPin(pin)) {
             isSavingPin = true
+            pinPad.setInputEnabled(false)
             lifecycleScope.launch {
-                withContext(Dispatchers.Default) {
-                    prefManager.savePin(pin)
-                }
-                if (!isFinishing && !isDestroyed) {
-                    navigateToMain()
+                try {
+                    withContext(Dispatchers.Default) {
+                        prefManager.savePin(pin)
+                    }
+                    prefManager.acknowledgeStorageReset()
+                    if (!isFinishing && !isDestroyed) {
+                        navigateToMain()
+                    }
+                } catch (_: Exception) {
+                    if (!isFinishing && !isDestroyed) {
+                        pinPad.showError(getString(R.string.pin_setup_save_error))
+                        pinPad.resetPin()
+                    }
+                } finally {
+                    isSavingPin = false
+                    if (!isFinishing && !isDestroyed) {
+                        pinPad.setInputEnabled(true)
+                    }
                 }
             }
         } else {
-            pinPad.showError("PINs don't match. Try again")
-            firstPin = null
-            isConfirmMode = false
-            titleText.text = "Create PIN"
-            subtitleText.text = "Set a 4-digit PIN to protect your apps"
+            pinPad.showError(getString(R.string.pin_setup_mismatch_error))
+            viewModel.resetToCreate()
+            renderModeHeader()
             pinPad.shakeAndReset()
         }
     }
