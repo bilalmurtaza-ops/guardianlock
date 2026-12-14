@@ -3,16 +3,28 @@ package com.guardianlock.app.receiver
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.os.Build
 import android.os.UserManager
 import com.guardianlock.app.data.PreferenceManager
 import com.guardianlock.app.service.AppLockService
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
+/**
+ * Restarts [AppLockService] off the main thread after device boot or app upgrade.
+ */
 class BootReceiver : BroadcastReceiver() {
 
+    companion object {
+        private const val ACTION_QUICKBOOT_POWERON = "android.intent.action.QUICKBOOT_POWERON"
+    }
+
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action != Intent.ACTION_BOOT_COMPLETED &&
-            intent.action != "android.intent.action.QUICKBOOT_POWERON"
+        val action = intent.action ?: return
+        if (action != Intent.ACTION_BOOT_COMPLETED &&
+            action != ACTION_QUICKBOOT_POWERON &&
+            action != Intent.ACTION_MY_PACKAGE_REPLACED
         ) {
             return
         }
@@ -22,18 +34,20 @@ class BootReceiver : BroadcastReceiver() {
             return
         }
 
-        try {
-            val prefManager = PreferenceManager.getInstance(context)
-            if (prefManager.isSetupComplete) {
-                val serviceIntent = Intent(context, AppLockService::class.java)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    context.startForegroundService(serviceIntent)
-                } else {
-                    context.startService(serviceIntent)
+        val appContext = context.applicationContext
+        val pendingResult: PendingResult? = goAsync()
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            try {
+                val prefManager = PreferenceManager.getInstance(appContext)
+                prefManager.prewarm()
+                if (prefManager.isSetupComplete) {
+                    appContext.startForegroundService(Intent(appContext, AppLockService::class.java))
                 }
+            } catch (_: Exception) {
+                // Ignore ForegroundServiceStartNotAllowedException / locked keystore edge cases.
+            } finally {
+                pendingResult?.finish()
             }
-        } catch (_: Exception) {
-            // Ignore ForegroundServiceStartNotAllowedException / keystore locked edge cases.
         }
     }
 }

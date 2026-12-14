@@ -7,6 +7,8 @@ import android.content.ComponentCallbacks2
 import androidx.appcompat.app.AppCompatDelegate
 import com.guardianlock.app.data.AppMetadataCache
 import com.guardianlock.app.data.PreferenceManager
+import com.guardianlock.app.security.SystemClockProvider
+import com.guardianlock.app.security.UnlockTracker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -16,7 +18,6 @@ class GuardianLockApp : Application() {
 
     companion object {
         const val CHANNEL_ID = "guardian_lock_service"
-        const val CHANNEL_NAME = "App Lock Service"
     }
 
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -25,9 +26,10 @@ class GuardianLockApp : Application() {
         super.onCreate()
         // Force dark theme always (OLED black)
         AppCompatDelegate.setDefaultNightMode(AppCompatDelegate.MODE_NIGHT_YES)
+        UnlockTracker.configureClock(SystemClockProvider(this))
         createNotificationChannel()
 
-        // Pre-warm EncryptedSharedPreferences + locked app icons/labels off the main thread
+        // Pre-warm encrypted DataStore + locked app icons/labels off the main thread
         // so first UI render and first lock screen display have zero cold-start I/O stutter.
         appScope.launch {
             try {
@@ -50,10 +52,10 @@ class GuardianLockApp : Application() {
     private fun createNotificationChannel() {
         val channel = NotificationChannel(
             CHANNEL_ID,
-            CHANNEL_NAME,
-            NotificationManager.IMPORTANCE_LOW
+            getString(R.string.notification_channel_name),
+            NotificationManager.IMPORTANCE_LOW,
         ).apply {
-            description = "Keeps GuardianLock running to protect your apps"
+            description = getString(R.string.notification_channel_description)
             setShowBadge(false)
         }
         val manager = getSystemService(NotificationManager::class.java)

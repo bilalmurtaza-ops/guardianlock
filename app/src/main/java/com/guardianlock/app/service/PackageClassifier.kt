@@ -4,9 +4,9 @@ package com.guardianlock.app.service
  * Pure, Android-framework-free foreground package classifier.
  *
  * Centralizes how GuardianLock distinguishes real app switches from system UI,
- * keyboards, Samsung One UI edge/capture layers, and Google overlays such as
- * Circle to Search, Song Search, Lens, and Gemini — so both the runtime
- * AccessibilityService and pure-JVM unit tests share the exact same logic.
+ * dynamically enabled keyboards, multi-OEM edge/capture layers, and Google overlays
+ * such as Circle to Search, Song Search, Lens, and Gemini — so both the runtime
+ * services and pure-JVM unit tests share the exact same logic.
  */
 object PackageClassifier {
 
@@ -14,10 +14,10 @@ object PackageClassifier {
         /** GuardianLock itself — never self-triggers the app lock overlay. */
         SELF,
 
-        /** Home screen / launcher — locks any previously active app after grace period. */
+        /** Home screen / launcher — locks previously active apps after grace period. */
         LAUNCHER,
 
-        /** Core system UI, keyboards, permission/share sheets, and in-call overlays — always ignore. */
+        /** Core system UI, enabled IMEs, permission/share sheets, and in-call overlays — always ignore. */
         ALWAYS_IGNORE_SYSTEM,
 
         /**
@@ -28,42 +28,49 @@ object PackageClassifier {
         TRANSIENT_OVERLAY,
 
         /** Genuine foreground app subject to lock policy. */
-        REGULAR_APP
+        REGULAR_APP,
     }
+
+    private const val ANDROID_SYSTEM_PACKAGE = "android"
 
     private val alwaysIgnoreSystemPrefixes = listOf(
         "com.android.systemui",
         "com.android.intentresolver",
         "com.google.android.ext.services",
         "com.android.ext.services",
+        "com.android.inputmethod.latin",
         "com.samsung.android.honeyboard",
         "com.samsung.android.inputmethod",
         "com.google.android.inputmethod",
         "com.touchtype.swiftkey",
         "com.microsoft.swiftkey",
         "com.swiftkey.swiftkeyconfigurator",
+        "com.android.permissioncontroller",
         "com.samsung.android.permissioncontroller",
         "com.google.android.permissioncontroller",
+        "com.android.incallui",
         "com.samsung.android.incallui",
         "com.samsung.android.app.telephonyui",
+        "com.android.dialer",
+        "com.google.android.dialer",
         "com.android.server.telecom",
+        "com.android.vpndialogs",
         "com.google.android.gms",
-        "android"
     )
 
     private val googleOverlayPrefixes = listOf(
-        "com.google.android.googlequicksearchbox",   // Circle to Search, Song Search, Assistant, Lens
-        "com.google.android.apps.bard",              // Google Gemini overlay
-        "com.google.android.apps.search.assistant",  // Standalone Google Assistant
-        "com.google.android.as",                     // Android System Intelligence / Now Playing
-        "com.google.android.as.oss",                 // Private Compute Services
-        "com.google.android.musicsearch",            // Song / Hum to Search
-        "com.google.android.soundsearch",            // Sound Search
-        "com.google.android.apps.searchlite",        // Google Go / Search Lite
-        "com.google.android.aicore",                 // Android AICore (Circle to Search / Gemini Nano)
-        "com.google.ar.lens",                        // Google Lens
-        "com.google.android.apps.lens",              // Google Lens standalone
-        "com.google.android.tts"                     // Speech/voice interaction services
+        "com.google.android.googlequicksearchbox",
+        "com.google.android.apps.bard",
+        "com.google.android.apps.search.assistant",
+        "com.google.android.as",
+        "com.google.android.as.oss",
+        "com.google.android.musicsearch",
+        "com.google.android.soundsearch",
+        "com.google.android.apps.searchlite",
+        "com.google.android.aicore",
+        "com.google.ar.lens",
+        "com.google.android.apps.lens",
+        "com.google.android.tts",
     )
 
     private val googleOverlayClassHints = listOf(
@@ -93,10 +100,15 @@ object PackageClassifier {
         "assist",
         "capture",
         "bottomsheet",
-        "dialog"
+        "dialog",
     )
 
     private val transientOverlayPrefixes = listOf(
+        "com.android.packageinstaller",
+        "com.google.android.packageinstaller",
+        "com.samsung.android.packageinstaller",
+        "com.google.android.apps.pixel.agent",
+        "com.google.android.markup",
         "com.samsung.android.app.smartcapture",
         "com.samsung.android.capture",
         "com.samsung.android.app.clipboardedge",
@@ -115,8 +127,11 @@ object PackageClassifier {
         "com.samsung.android.app.interpreter",
         "com.samsung.android.app.sharelive",
         "com.samsung.android.mdx.quickboard",
-        "com.google.android.packageinstaller",
-        "com.samsung.android.packageinstaller"
+        "com.miui.screenshot",
+        "com.oneplus.screenshot",
+        "com.oplus.screenshot",
+        "com.nothing.smartcenter",
+        "com.nothing.glyph",
     )
 
     fun classify(
@@ -126,12 +141,16 @@ object PackageClassifier {
         launcherPackages: Set<String>,
         lockedApps: Set<String>,
         isOverlayWindow: Boolean = false,
-        underlyingAppStillVisible: Boolean = false
+        underlyingAppStillVisible: Boolean = false,
+        imePackages: Set<String> = emptySet(),
     ): Classification {
         if (packageName == selfPackageName) return Classification.SELF
         if (packageName in launcherPackages) return Classification.LAUNCHER
 
-        if (matchesAnyPrefix(packageName, alwaysIgnoreSystemPrefixes)) {
+        if (packageName == ANDROID_SYSTEM_PACKAGE ||
+            packageName in imePackages ||
+            matchesAnyPrefix(packageName, alwaysIgnoreSystemPrefixes)
+        ) {
             return Classification.ALWAYS_IGNORE_SYSTEM
         }
 
@@ -158,7 +177,7 @@ object PackageClassifier {
         className: String?,
         lockedApps: Set<String>,
         isOverlayWindow: Boolean = false,
-        underlyingAppStillVisible: Boolean = false
+        underlyingAppStillVisible: Boolean = false,
     ): Boolean {
         if (matchesAnyPrefix(packageName, googleOverlayPrefixes)) {
             if (packageName !in lockedApps) return true
@@ -169,8 +188,10 @@ object PackageClassifier {
 
     fun isAlwaysIgnoredSystemOrTransient(
         packageName: String,
-        lockedApps: Set<String>
+        lockedApps: Set<String>,
+        imePackages: Set<String> = emptySet(),
     ): Boolean {
+        if (packageName == ANDROID_SYSTEM_PACKAGE || packageName in imePackages) return true
         if (matchesAnyPrefix(packageName, alwaysIgnoreSystemPrefixes)) return true
         if (matchesAnyPrefix(packageName, googleOverlayPrefixes) && packageName !in lockedApps) return true
         if (matchesAnyPrefix(packageName, transientOverlayPrefixes) && packageName !in lockedApps) return true
@@ -188,7 +209,7 @@ object PackageClassifier {
     private fun isGoogleOverlayContext(
         className: String?,
         isOverlayWindow: Boolean,
-        underlyingAppStillVisible: Boolean
+        underlyingAppStillVisible: Boolean,
     ): Boolean {
         if (isOverlayWindow || underlyingAppStillVisible) return true
         val lowerClass = className?.lowercase() ?: return false

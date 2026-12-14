@@ -9,11 +9,14 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.os.Build
 import android.os.PowerManager
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import android.view.inputmethod.InputMethodManager
 import androidx.core.content.ContextCompat
 import com.guardianlock.app.data.AppMetadataCache
 import com.guardianlock.app.data.PreferenceManager
@@ -26,6 +29,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -35,6 +41,11 @@ class LockAccessibilityService : AccessibilityService() {
     companion object {
         private const val USAGE_POLL_INTERVAL_MS = 500L
         private const val EVENT_SUPPRESS_POLL_WINDOW_MS = 150L
+        private const val POST_UNLOCK_RECHECK_DELAY_MS = 150L
+        private const val USAGE_LOOKBACK_MS = 3_000L
+
+        private val _isRunningFlow = MutableStateFlow(false)
+        val isRunningFlow: StateFlow<Boolean> = _isRunningFlow.asStateFlow()
 
         @Volatile
         var isRunning: Boolean = false
@@ -42,8 +53,12 @@ class LockAccessibilityService : AccessibilityService() {
     }
 
     private lateinit var prefManager: PreferenceManager
+
     @Volatile
     private var launcherPackages: Set<String> = emptySet()
+
+    @Volatile
+    private var imePackages: Set<String> = emptySet()
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private lateinit var overlayController: LockOverlayController
@@ -53,6 +68,7 @@ class LockAccessibilityService : AccessibilityService() {
     private var keyguardManager: KeyguardManager? = null
     private var pollingJob: Job? = null
     private var pendingLauncherLockJob: Job? = null
+    private var postUnlockRecheckJob: Job? = null
     private var receiversRegistered = false
 
     @Volatile
@@ -61,6 +77,14 @@ class LockAccessibilityService : AccessibilityService() {
     @Volatile
     private var lastProcessedUsageEventTs = 0L
 
+    private val activityResumedEventType: Int
+        get() = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            UsageEvents.Event.ACTIVITY_RESUMED
+        } else {
+            @Suppress("DEPRECATION")
+            UsageEvents.Event.MOVE_TO_FOREGROUND
+        }
+
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
@@ -68,13 +92,18 @@ class LockAccessibilityService : AccessibilityService() {
                     UnlockTracker.isScreenOn = false
                     pendingLauncherLockJob?.cancel()
                     pendingLauncherLockJob = null
+                    postUnlockRecheckJob?.cancel()
+                    postUnlockRecheckJob = null
                     sessionEngine.reset()
                     UnlockTracker.lockAll()
-                    overlayController.dismiss(immediate = true)
+                    if (::overlayController.isInitialized) {
+                        overlayController.dismiss(immediate = true)
+                    }
                 }
                 Intent.ACTION_USER_PRESENT -> {
                     UnlockTracker.isScreenOn = true
                     checkVisibleWindowsNow()
+                    schedulePostUnlockRecheck()
                 }
                 Intent.ACTION_SCREEN_ON -> {
                     UnlockTracker.isScreenOn = true
@@ -89,15 +118,33 @@ class LockAccessibilityService : AccessibilityService() {
     private val packageReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             launcherPackages = resolveLauncherPackages()
+            imePackages = resolveImePackages()
+            val pkg = intent?.data?.schemeSpecificPart ?: return
+            when (intent.action) {
+                Intent.ACTION_PACKAGE_REMOVED -> {
+                    if (!intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)) {
+                        if (::prefManager.isInitialized) {
+                            prefManager.removeLockedApp(pkg)
+                        }
+                        AppMetadataCache.invalidate(pkg)
+                        sessionEngine.onPackageRemoved(pkg)
+                    }
+                }
+                Intent.ACTION_PACKAGE_REPLACED -> {
+                    AppMetadataCache.invalidate(pkg)
+                }
+            }
         }
     }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         isRunning = true
+        _isRunningFlow.value = true
 
         prefManager = PreferenceManager.getInstance(this)
         launcherPackages = resolveLauncherPackages()
+        imePackages = resolveImePackages()
         powerManager = getSystemService(PowerManager::class.java)
         keyguardManager = getSystemService(KeyguardManager::class.java)
         UnlockTracker.isScreenOn = powerManager?.isInteractive ?: true
@@ -106,19 +153,29 @@ class LockAccessibilityService : AccessibilityService() {
             serviceContext = this,
             scope = serviceScope,
             prefManager = prefManager,
-            onBackPressed = { performGlobalAction(GLOBAL_ACTION_HOME) }
+            onBackPressed = { performGlobalAction(GLOBAL_ACTION_HOME) },
         )
         overlayController.prewarm()
 
         registerServiceReceivers()
 
         serviceScope.launch(Dispatchers.IO) {
-            prefManager.prewarm()
-            AppMetadataCache.prewarm(this@LockAccessibilityService, prefManager.getLockedApps())
+            try {
+                prefManager.prewarm()
+                AppMetadataCache.prewarm(this@LockAccessibilityService, prefManager.getLockedApps())
+            } catch (_: Exception) {
+            }
         }
 
         ensureForegroundServiceRunning()
         startPolling()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (::overlayController.isInitialized) {
+            overlayController.onConfigurationChanged()
+        }
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
@@ -133,10 +190,13 @@ class LockAccessibilityService : AccessibilityService() {
 
     private fun teardown() {
         isRunning = false
+        _isRunningFlow.value = false
         pollingJob?.cancel()
         pollingJob = null
         pendingLauncherLockJob?.cancel()
         pendingLauncherLockJob = null
+        postUnlockRecheckJob?.cancel()
+        postUnlockRecheckJob = null
         sessionEngine.reset()
         unregisterServiceReceivers()
         if (::overlayController.isInitialized) {
@@ -156,7 +216,7 @@ class LockAccessibilityService : AccessibilityService() {
             this,
             screenReceiver,
             screenFilter,
-            ContextCompat.RECEIVER_NOT_EXPORTED
+            ContextCompat.RECEIVER_NOT_EXPORTED,
         )
 
         val pkgFilter = IntentFilter().apply {
@@ -169,7 +229,7 @@ class LockAccessibilityService : AccessibilityService() {
             this,
             packageReceiver,
             pkgFilter,
-            ContextCompat.RECEIVER_NOT_EXPORTED
+            ContextCompat.RECEIVER_NOT_EXPORTED,
         )
         receiversRegistered = true
     }
@@ -189,12 +249,7 @@ class LockAccessibilityService : AccessibilityService() {
 
     private fun ensureForegroundServiceRunning() {
         try {
-            val intent = Intent(this, AppLockService::class.java)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                startForegroundService(intent)
-            } else {
-                startService(intent)
-            }
+            startForegroundService(Intent(this, AppLockService::class.java))
         } catch (_: Exception) {
         }
     }
@@ -205,36 +260,40 @@ class LockAccessibilityService : AccessibilityService() {
             .mapTo(HashSet()) { it.activityInfo.packageName }
     }
 
+    private fun resolveImePackages(): Set<String> {
+        val imm = getSystemService(InputMethodManager::class.java) ?: return emptySet()
+        return imm.enabledInputMethodList.mapNotNullTo(HashSet()) { it.packageName }
+    }
+
     // ── Accessibility event path ─────────────────────────────────────────
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (event == null || !isRunning) return
+        if (event == null || !isRunning || !::prefManager.isInitialized) return
 
         val nowMs = SystemClock.elapsedRealtime()
         lastAccessibilityEventAtMs = nowMs
 
-        when (event.eventType) {
-            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
-                val pkg = event.packageName?.toString() ?: return
-                val cls = event.className?.toString()
-                val snapshot = inspectWindows()
-                val action = sessionEngine.onWindowStateChanged(
-                    packageName = pkg,
-                    className = cls,
-                    isOverlayWindow = pkg in snapshot.overlayPackages,
-                    visibleAppPackages = snapshot.visibleAppPackages,
-                    hasActiveTransientOverlay = snapshot.hasActiveTransientOverlay,
-                    nowMs = nowMs,
-                    selfPackage = this.packageName,
-                    launcherPackages = launcherPackages,
-                    lockedApps = prefManager.getLockedApps(),
-                    currentlyShowingOverlayPackage = overlayController.currentLockedPackage
-                )
-                executeAction(action)
-            }
-            AccessibilityEvent.TYPE_WINDOWS_CHANGED -> {
-                checkVisibleWindowsNow()
-            }
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            val pkg = event.packageName?.toString() ?: return
+            val cls = event.className?.toString()
+            val snapshot = inspectWindows()
+            val action = sessionEngine.onWindowStateChanged(
+                packageName = pkg,
+                className = cls,
+                isOverlayWindow = pkg in snapshot.overlayPackages,
+                visibleAppPackages = snapshot.visibleAppPackages,
+                hasActiveTransientOverlay = snapshot.hasActiveTransientOverlay,
+                nowMs = nowMs,
+                selfPackage = this.packageName,
+                launcherPackages = launcherPackages,
+                lockedApps = prefManager.getLockedApps(),
+                currentlyShowingOverlayPackage = currentActiveLockPackage(),
+                imePackages = imePackages,
+                relockPolicy = prefManager.relockPolicy,
+            )
+            executeAction(action)
+        } else if (event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
+            checkVisibleWindowsNow()
         }
     }
 
@@ -246,7 +305,7 @@ class LockAccessibilityService : AccessibilityService() {
         val visibleAppPackages: Set<String>,
         val activeAppPackage: String?,
         val overlayPackages: Set<String>,
-        val hasActiveTransientOverlay: Boolean
+        val hasActiveTransientOverlay: Boolean,
     )
 
     private fun inspectWindows(): WindowSnapshot {
@@ -263,10 +322,14 @@ class LockAccessibilityService : AccessibilityService() {
 
         if (!windowList.isNullOrEmpty()) {
             for (win in windowList) {
+                var root: AccessibilityNodeInfo? = null
                 val pkg = try {
-                    win.root?.packageName?.toString()
+                    root = win.root
+                    root?.packageName?.toString()
                 } catch (_: Exception) {
                     null
+                } finally {
+                    recycleCompat(root)
                 } ?: continue
 
                 if (pkg == this.packageName) continue
@@ -291,7 +354,7 @@ class LockAccessibilityService : AccessibilityService() {
                 className = knownClass,
                 lockedApps = lockedApps,
                 isOverlayWindow = isOverlayWin,
-                underlyingAppStillVisible = appWindowCount > 1
+                underlyingAppStillVisible = appWindowCount > 1,
             )
             if (isTransient) {
                 hasTransientOverlay = true
@@ -299,7 +362,7 @@ class LockAccessibilityService : AccessibilityService() {
             }
 
             if (winType == AccessibilityWindowInfo.TYPE_APPLICATION &&
-                !PackageClassifier.isAlwaysIgnoredSystemOrTransient(pkg, lockedApps)
+                !PackageClassifier.isAlwaysIgnoredSystemOrTransient(pkg, lockedApps, imePackages)
             ) {
                 visibleApps.add(pkg)
                 if (isActive) {
@@ -312,7 +375,7 @@ class LockAccessibilityService : AccessibilityService() {
             visibleAppPackages = visibleApps,
             activeAppPackage = activeApp,
             overlayPackages = overlays,
-            hasActiveTransientOverlay = hasTransientOverlay
+            hasActiveTransientOverlay = hasTransientOverlay,
         )
     }
 
@@ -322,10 +385,14 @@ class LockAccessibilityService : AccessibilityService() {
         val lockedApps = prefManager.getLockedApps()
 
         if (snapshot.visibleAppPackages.isEmpty() && !snapshot.hasActiveTransientOverlay) {
+            var root: AccessibilityNodeInfo? = null
             val rootPkg = try {
-                rootInActiveWindow?.packageName?.toString()
+                root = rootInActiveWindow
+                root?.packageName?.toString()
             } catch (_: Exception) {
                 null
+            } finally {
+                recycleCompat(root)
             }
 
             if (rootPkg != null) {
@@ -339,7 +406,9 @@ class LockAccessibilityService : AccessibilityService() {
                     selfPackage = packageName,
                     launcherPackages = launcherPackages,
                     lockedApps = lockedApps,
-                    currentlyShowingOverlayPackage = overlayController.currentLockedPackage
+                    currentlyShowingOverlayPackage = currentActiveLockPackage(),
+                    imePackages = imePackages,
+                    relockPolicy = prefManager.relockPolicy,
                 )
                 executeAction(action)
             }
@@ -354,9 +423,21 @@ class LockAccessibilityService : AccessibilityService() {
             selfPackage = packageName,
             launcherPackages = launcherPackages,
             lockedApps = lockedApps,
-            currentlyShowingOverlayPackage = overlayController.currentLockedPackage
+            currentlyShowingOverlayPackage = currentActiveLockPackage(),
+            imePackages = imePackages,
+            relockPolicy = prefManager.relockPolicy,
         )
         executeAction(action)
+    }
+
+    private fun schedulePostUnlockRecheck() {
+        postUnlockRecheckJob?.cancel()
+        postUnlockRecheckJob = serviceScope.launch {
+            delay(POST_UNLOCK_RECHECK_DELAY_MS)
+            if (UnlockTracker.isScreenOn && currentActiveLockPackage() == null) {
+                checkVisibleWindowsNow()
+            }
+        }
     }
 
     private fun executeAction(action: ForegroundSessionEngine.Action) {
@@ -389,7 +470,8 @@ class LockAccessibilityService : AccessibilityService() {
                 nowMs = SystemClock.elapsedRealtime(),
                 visibleAppPackages = snapshot.visibleAppPackages,
                 hasActiveTransientOverlay = snapshot.hasActiveTransientOverlay,
-                launcherPackages = launcherPackages
+                launcherPackages = launcherPackages,
+                relockPolicy = prefManager.relockPolicy,
             )
         }
     }
@@ -402,16 +484,20 @@ class LockAccessibilityService : AccessibilityService() {
         pollingJob = serviceScope.launch(Dispatchers.Default) {
             val usm = getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager ?: return@launch
             val reusableEvent = UsageEvents.Event()
+            val targetEventType = activityResumedEventType
 
             while (isActive) {
                 delay(USAGE_POLL_INTERVAL_MS)
                 if (!UnlockTracker.isScreenOn) continue
                 if (prefManager.getLockedApps().isEmpty()) continue
-                if (overlayController.isShowing) continue
+                if (overlayController.isShowing || LockScreenActivity.activeLockedPackage != null) continue
                 if (sessionEngine.isTransientOverlayActive(SystemClock.elapsedRealtime())) continue
 
                 val now = System.currentTimeMillis()
-                val queryStart = maxOf(lastProcessedUsageEventTs, now - 3000L)
+                if (lastProcessedUsageEventTs > now) {
+                    lastProcessedUsageEventTs = now - USAGE_LOOKBACK_MS
+                }
+                val queryStart = maxOf(lastProcessedUsageEventTs, now - USAGE_LOOKBACK_MS)
                 if (queryStart >= now) continue
 
                 var topPkg: String? = null
@@ -422,7 +508,7 @@ class LockAccessibilityService : AccessibilityService() {
                     val events = usm.queryEvents(queryStart, now)
                     while (events != null && events.hasNextEvent()) {
                         events.getNextEvent(reusableEvent)
-                        if (reusableEvent.eventType == 1 && reusableEvent.timeStamp > latestTs) {
+                        if (reusableEvent.eventType == targetEventType && reusableEvent.timeStamp > latestTs) {
                             latestTs = reusableEvent.timeStamp
                             topPkg = reusableEvent.packageName
                             topClass = reusableEvent.className
@@ -453,12 +539,21 @@ class LockAccessibilityService : AccessibilityService() {
                         selfPackage = packageName,
                         launcherPackages = launcherPackages,
                         lockedApps = prefManager.getLockedApps(),
-                        currentlyShowingOverlayPackage = overlayController.currentLockedPackage
+                        currentlyShowingOverlayPackage = currentActiveLockPackage(),
+                        imePackages = imePackages,
+                        relockPolicy = prefManager.relockPolicy,
                     )
                     executeAction(action)
                 }
             }
         }
+    }
+
+    private fun currentActiveLockPackage(): String? {
+        if (::overlayController.isInitialized) {
+            overlayController.currentLockedPackage?.let { return it }
+        }
+        return LockScreenActivity.activeLockedPackage
     }
 
     private fun showLockForPackage(packageName: String) {
@@ -468,13 +563,23 @@ class LockAccessibilityService : AccessibilityService() {
             addFlags(
                 Intent.FLAG_ACTIVITY_NEW_TASK or
                     Intent.FLAG_ACTIVITY_SINGLE_TOP or
-                    Intent.FLAG_ACTIVITY_NO_ANIMATION
+                    Intent.FLAG_ACTIVITY_NO_ANIMATION,
             )
             putExtra(LockScreenActivity.EXTRA_PACKAGE_NAME, packageName)
         }
         try {
             startActivity(intent)
         } catch (_: Exception) {
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun recycleCompat(node: AccessibilityNodeInfo?) {
+        if (node != null && Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            try {
+                node.recycle()
+            } catch (_: Exception) {
+            }
         }
     }
 }
