@@ -1,0 +1,37 @@
+name: Bug Report
+description: Report a defect, lock bypass, crash, or OEM compatibility issue in GuardianLock
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: input
+    id: device
+    attributes:
+      label: Device & OEM Skin
+      description: e.g. Samsung Galaxy A55 5G (One UI 9), Pixel 9 (Stock), Xiaomi 15 (HyperOS)
+      placeholder: "Device model + OEM UI"
+    validations:
+      required: true
+  - type: input
+    id: android_version
+    attributes:
+      label: Android Version / API Level
+      placeholder: "e.g. Android 17 (API 37)"
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the issue, expected vs. actual behavior, and whether Accessibility / Usage Access / Overlay were enabled.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Lock app X
+        2. Open app X
+        3. Trigger overlay / split screen / ...
+    validations:
+      required: true
