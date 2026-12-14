@@ -1,54 +1,51 @@
 # CLAUDE.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with this repository.
+This file provides guidance to AI coding assistants working with this repository.
 
 ## What this is
 
-GuardianLock — a native Android app-locker. It locks user-chosen apps (e.g. Instagram, banking apps, Gmail, Settings) behind a 4-digit PIN, detects foreground-app switches via an `AccessibilityService` + off-main-thread `UsageStatsManager` fallback, renders an instant `TYPE_APPLICATION_OVERLAY` PIN prompt (with `LockScreenActivity` fallback), and resists uninstallation via Device Admin. Kotlin, Views/XML, `EncryptedSharedPreferences`, and `kotlinx-coroutines-android`.
+GuardianLock — a native Android app-locker (PIN-only, Kotlin + Views/ViewBinding + Jetpack DataStore + `AndroidKeyStore` AES-256-GCM + `kotlinx-coroutines-android`). Detects foreground app switches via `AccessibilityService` with automatic `AppLockService` `UsageStatsManager` fallback, renders an instant `TYPE_APPLICATION_OVERLAY` PIN prompt (with `LockScreenActivity` fallback), and resists uninstallation via Device Admin.
 
-- Package: `com.guardianlock.app`, applicationId same, namespace same.
-- `minSdk 26`, `targetSdk`/`compileSdk 37` (Android 17), Java/Kotlin target 17, AGP `9.1.1` (Built-in Kotlin), Gradle `9.3.1`.
+- Package / applicationId / namespace: `com.guardianlock.app`
+- `minSdk 26`, `targetSdk`/`compileSdk 37` (Android 17), Java/Kotlin target 17, AGP `9.1.1` (Built-in Kotlin), Gradle `9.3.1`, Version Catalog (`gradle/libs.versions.toml`).
 - Single module: `:app`. No product flavors.
 
-## Build / run commands
+## Build / verification environment
 
-**Never build this project on this device — no build tooling (Gradle, Android SDK) is locally available.** Builds happen exclusively via GitHub Actions (`.github/workflows/android-ci.yml`: `testDebugUnitTest`, `lintDebug`, `assembleDebug`, `assembleRelease` on every push/PR to `main`/`master`). Do not run `gradle`/`./gradlew` commands here; if a build needs to be verified, push and let CI build it instead.
+**No JDK or Android SDK is installed on this Windows host.** Never run `./gradlew` locally; push commits to GitHub and verify via GitHub Actions (`.github/workflows/android-ci.yml`, running JDK 21 + `platforms;android-37.0`).
 
-The Gradle wrapper (`gradlew`, `gradlew.bat`, `gradle/wrapper/gradle-wrapper.jar`) is committed and configured for Gradle 9.3.1 in `gradle/wrapper/gradle-wrapper.properties`. Unit tests live in `app/src/test` (`CryptoManagerTest`, `LockoutPolicyTest`, `PackageClassifierTest`, `UnlockTrackerTest` — all pure-JVM, no Android framework/Robolectric needed).
+CI enforces four strict gates (zero `continue-on-error`):
+1. `./gradlew spotlessCheck --no-daemon` (Ktlint formatting & import order)
+2. `./gradlew testDebugUnitTest jacocoTestDebugUnitTestReport --no-daemon` (12 JVM + Robolectric SDK 37 suites + JaCoCo coverage)
+3. `./gradlew lintDebug --no-daemon` (`warningsAsErrors = true`, `abortOnError = true`)
+4. `./gradlew assembleDebug assembleRelease --no-daemon` (R8-minified release build)
 
 ## Architecture
 
-### Core locking pipeline
+### Security & Domain (`security/`)
+- **`CryptoManager`** — `PBKDF2WithHmacSHA256` (`DEFAULT_ITERATIONS = 210_000`, `LEGACY_ITERATIONS = 120_000`, `MIN_ITERATIONS = 100_000`), 32-byte salt, constant-time `MessageDigest.isEqual`, `CharArray` overloads with buffer zeroing, and `needsRehash()`.
+- **`KeystoreAeadCipher` (`AeadCipher`)** — Native `AndroidKeyStore` AES-256-GCM (StrongBox-preferred on API 28+ with TEE fallback), 12-byte IV, per-key AAD domain separation (`"guardianlock.v1.<keyName>"`).
+- **`LockoutPolicy` & `LockoutManager`** — 4-tier progressive escalation (`5→30s`, `8→2m`, `10→5m`, `15+→15m`) anchored to `Clock` (`SystemClock.elapsedRealtime()` + `Settings.Global.BOOT_COUNT`) so clock changes and reboots cannot bypass cooldowns.
+- **`PinValidator`** — 4- or 6-digit PIN validation and weak-PIN advisory detection.
+- **`RelockPolicy`** — `IMMEDIATE`, `GRACE_15_SECONDS`, `GRACE_60_SECONDS`, `ON_SCREEN_OFF_ONLY` (screen off always re-locks immediately).
+- **`SessionUnlockStore` / `UnlockTracker`** — Thread-safe session unlocks, background grace timestamps, and a bounded single-use `awaitingPermissionReturn` TTL protecting `MainActivity` against Recents and screen-off bypasses.
 
-1. **`service/LockAccessibilityService`** — primary foreground-app detector (`notificationTimeout="0"`). Listens for `TYPE_WINDOW_STATE_CHANGED`/`TYPE_WINDOWS_CHANGED` events, inspects `windows` (`AccessibilityWindowInfo`) for multi-window/Split Screen/Pop-up View and overlay detection, handles `ACTION_SCREEN_OFF`/`ACTION_SCREEN_ON`/`ACTION_USER_PRESENT` + package install/uninstall broadcasts, and runs an off-main-thread `500ms` `UsageStatsManager` coroutine fallback (`Dispatchers.Default`) that tracks `lastProcessedUsageEventTs` and skips work when the screen is off, no apps are locked, or the overlay is showing.
-2. **`service/PackageClassifier`** — pure-JVM foreground package classifier. Distinguishes `SELF`, `LAUNCHER`, `ALWAYS_IGNORE_SYSTEM`, `TRANSIENT_OVERLAY`, and `REGULAR_APP`. Uses explicit package lists rather than a blanket `com.google.android.*` wildcard so Circle to Search, Song Search, Lens, and Gemini overlays never trigger locks or drop underlying app unlocks, while Google user apps (`Gmail`, `YouTube`, `Photos`, etc.) and `com.android.settings` remain lockable.
-3. **`ui/LockOverlayController`** — pre-inflated `WindowManager` (`TYPE_APPLICATION_OVERLAY`, `FLAG_SECURE`) lock screen managed by `LockAccessibilityService` for instant frame-1 display without Activity Manager transition latency. Reads app labels/icons from `AppMetadataCache` and delegates PIN/lockout/verification to `PinPadController`. Falls back to `ui/LockScreenActivity` when overlay permission is missing.
-4. **`security/UnlockTracker`** — in-memory singleton (`ConcurrentHashMap`) tracking unlocked packages for the session, `currentForegroundPackage`, `isScreenOn`, `isSelfUnlocked` (gates `MainActivity` against Recents bypass), `awaitingPermissionReturn`, and `retainOnlyUnlocked()` for Split Screen / Pop-up View.
-5. **`service/AppLockService`** — foreground `Service` (`specialUse`) holding the persistent notification and listening for `ACTION_SCREEN_OFF`/`ACTION_SCREEN_ON`/`ACTION_USER_PRESENT`.
-6. **`receiver/BootReceiver`** restarts `AppLockService` on `BOOT_COMPLETED`/`QUICKBOOT_POWERON` once user storage is unlocked (`UserManager.isUserUnlocked`) and setup is complete. **`receiver/AdminReceiver`** is the `DeviceAdminReceiver` for uninstall protection.
+### Data & Cache (`data/`)
+- **`SecureConfigStore` & `PreferenceManager`** — Encrypted Jetpack Preferences DataStore (`guardian_lock_config`) publishing an atomic `StateFlow<LockConfigSnapshot>`, transparent 120k → 210k iteration upgrades, and explicit corruption-recovery signaling (`storageWasReset`).
+- **`AppMetadataCache`** — Thread-safe `LruCache` returning mutated `Drawable` clones so icons are never shared mutably across views.
 
-### Data & security layer
+### Services & Detection (`service/`, `receiver/`)
+- **`PackageClassifier`** — Pure-JVM classifier supporting dynamic `InputMethodManager` IME packages, multi-OEM transient overlays, Circle to Search / Song Search / Gemini / Lens, and lockable user apps + `com.android.settings`.
+- **`ForegroundSessionEngine`** — Thread-safe pure-JVM session state machine handling Split Screen, Pop-up View, `LAUNCHER_LOCK_GRACE_MS` (`350ms`), `OVERLAY_DISMISS_SETTLE_MS` (`700ms`), `RelockPolicy`, and bounded activity-class cache (`MAX_TRACKED_PACKAGES = 128`).
+- **`LockAccessibilityService`** — Primary foreground detector (`notificationTimeout="0"`), window inspection, dynamic launcher/IME tracking, package-removal cleanup, and `500ms` UsageStats backup polling.
+- **`AppLockService`** — Persistent FGS supervisor with live status notification updates and automatic `UsageStatsManager` fallback when `LockAccessibilityService` is inactive.
+- **`BootReceiver` & `AdminReceiver`** — `goAsync()` off-main-thread startup on `BOOT_COMPLETED` / `QUICKBOOT_POWERON` / `MY_PACKAGE_REPLACED` and Device Admin uninstall protection.
 
-- **`data/PreferenceManager`** — process-wide singleton (`PreferenceManager.getInstance(context)`) pre-warmed off the main thread in `GuardianLockApp.onCreate()`. Backed by `EncryptedSharedPreferences` with RAM caches for locked apps, setup flag, preferences, lockout state, and PIN hash/salt/iterations. Only wipes & recreates prefs on genuine crypto/keyset corruption (`GeneralSecurityException` / protobuf keyset corruption) when credential-encrypted storage is unlocked.
-- **`data/AppMetadataCache`** — thread-safe `LruCache<String, AppMeta>` pre-warmed on `Dispatchers.IO` so lock screens display icons/labels instantly without main-thread `PackageManager` IPC.
-- **`security/CryptoManager`** — PBKDF2WithHmacSHA256, 32-byte random salt per PIN, constant-time `MessageDigest.isEqual`, parameterized iteration count (`DEFAULT_ITERATIONS = 210_000`, legacy `120_000` preserved).
-- **`security/LockoutPolicy`** — pure-JVM escalation thresholds (5 failed attempts → 30s, 10 → 5min).
-- **`ui/PinPadController`** — host-agnostic controller shared by `LockOverlayController`, `LockScreenActivity`, and `PinSetupActivity`.
-
-### UI shell
-
-- **`ui/MainActivity`** — edge-to-edge 3-tab `ViewPager2` (`AppsFragment`, `PermsFragment`, `AuthFragment`) with `FLAG_SECURE`, `WindowInsetsCompat` padding, `UnlockTracker.isSelfUnlocked` guard, and `LiquidGlassTabBar`.
-- **`ui/AppsFragment` & `ui/AppListAdapter`** — queries `ACTION_MAIN`/`CATEGORY_LAUNCHER` once on `Dispatchers.IO` (plus `com.android.settings`), pre-warms `AppMetadataCache`, and uses `AppListAdapter.submitApps()` with distinct snapshot lists for `DiffUtil` and collision-free stable IDs.
-- **`ui/PermsFragment`** — checks Usage Access (`unsafeCheckOpNoThrow` on Q+), Accessibility Service (both enabled setting AND `LockAccessibilityService.isRunning`), Overlay permission, Device Admin, Battery Optimization, and `POST_NOTIFICATIONS`, plus a sideloaded Restricted Settings App Info helper on Android 13+.
-- **`ui/AuthFragment`** — coroutine-backed PIN change flow with `LockoutPolicy` enforcement, plus Unlock Animation and Haptic Feedback toggles.
-- **`ui/PinSetupActivity`** — launcher activity with edge-to-edge insets, instance-state preservation across orientation/multi-window resizes, and off-thread `savePin()`.
-- Custom views: `ElasticTouchListener`, `HapticEngine` (`VibratorManager` + `VibrationAttributes.USAGE_TOUCH`), `WelcomeAnimationView` (hardware-accelerated on API 28+, pre-allocated `Path`s, 120Hz-tuned timing), `PremiumToggle` (hardware-accelerated on API 28+, `SpringAnimation`), `LiquidGlassTabBar` (pre-allocated `Shader`s + `Matrix`, visibility-aware shimmer).
+### UI (`ui/`)
+- ViewBinding across all screens (`PinSetupActivity` + `PinSetupViewModel`, `MainActivity`, `LockScreenActivity`, `LockOverlayController`, `AppsFragment`, `PermsFragment`, `AuthFragment`), shared `PinPadController` (4/6 digits, hardware keyboard, TalkBack live regions), API 33+ `OnBackInvokedCallback` on `LockOverlayController`, and accessible 120Hz custom views (`LiquidGlassTabBar`, `PremiumToggle`, `WelcomeAnimationView`).
 
 ## Conventions worth preserving
-
-- Dark theme is forced app-wide (`AppCompatDelegate.MODE_NIGHT_YES` in `GuardianLockApp`) — OLED black (`#FF050508`).
-- PIN is always 4 digits (`PinPadController.MAX_PIN_LENGTH`).
-- Any PIN hashing/verification must run off the main thread via `Dispatchers.Default`.
-- `FLAG_SECURE` stays set on `PinSetupActivity`, `MainActivity`, `LockScreenActivity`, and `LockOverlayController`.
-- Keep all foreground package classification rules inside `service/PackageClassifier`.
-- Biometric unlock remains intentionally excluded (PIN-only).
+- Dark theme is forced app-wide (`AppCompatDelegate.MODE_NIGHT_YES`).
+- Never apply `org.jetbrains.kotlin.android` (AGP 9.1.1 Built-in Kotlin is active).
+- Never serialize plaintext PINs into `Bundle` state or run PBKDF2/DataStore I/O on the main thread during startup.
+- Biometrics remain intentionally excluded (see `SECURITY.md`).
