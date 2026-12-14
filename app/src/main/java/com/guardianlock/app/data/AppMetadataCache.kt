@@ -3,29 +3,38 @@ package com.guardianlock.app.data
 import android.content.Context
 import android.graphics.drawable.Drawable
 import android.util.LruCache
+import com.guardianlock.app.R
 
 /**
- * In-memory cache of app labels and icons so LockOverlayController and
- * LockScreenActivity never block the main thread on PackageManager Binder IPC
+ * In-memory cache of app labels and icons so [com.guardianlock.app.ui.LockOverlayController]
+ * and [com.guardianlock.app.ui.LockScreenActivity] avoid main-thread PackageManager Binder IPC
  * when displaying the lock screen.
+ *
+ * Returns mutated drawable clones per lookup so multiple ImageViews never share mutable state.
  */
 object AppMetadataCache {
 
     data class AppMeta(
         val label: String,
-        val icon: Drawable?
+        val icon: Drawable?,
     )
 
     private const val MAX_ENTRIES = 64
     private val cache = LruCache<String, AppMeta>(MAX_ENTRIES)
 
     fun getCached(packageName: String): AppMeta? = synchronized(cache) {
-        cache.get(packageName)
+        cache.get(packageName)?.let { cloneMeta(it) }
     }
 
     fun put(packageName: String, label: String, icon: Drawable?) {
         synchronized(cache) {
             cache.put(packageName, AppMeta(label, icon))
+        }
+    }
+
+    fun invalidate(packageName: String) {
+        synchronized(cache) {
+            cache.remove(packageName)
         }
     }
 
@@ -37,9 +46,10 @@ object AppMetadataCache {
             val appInfo = pm.getApplicationInfo(packageName, 0)
             val label = pm.getApplicationLabel(appInfo).toString()
             val icon = pm.getApplicationIcon(appInfo)
-            AppMeta(label, icon).also { put(packageName, it.label, it.icon) }
+            put(packageName, label, icon)
+            cloneMeta(AppMeta(label, icon))
         } catch (_: Exception) {
-            AppMeta("Locked App", null)
+            AppMeta(context.getString(R.string.fallback_locked_app), null)
         }
     }
 
@@ -56,5 +66,10 @@ object AppMetadataCache {
         synchronized(cache) {
             cache.evictAll()
         }
+    }
+
+    private fun cloneMeta(entry: AppMeta): AppMeta {
+        val safeIcon = entry.icon?.constantState?.newDrawable()?.mutate() ?: entry.icon
+        return AppMeta(entry.label, safeIcon)
     }
 }
