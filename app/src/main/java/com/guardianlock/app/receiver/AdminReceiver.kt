@@ -16,7 +16,6 @@ class AdminReceiver : DeviceAdminReceiver() {
         Toast.makeText(context, context.getString(R.string.device_admin_disabled_toast), Toast.LENGTH_SHORT).show()
     }
 
-    override fun onDisableRequested(context: Context, intent: Intent): CharSequence {
-        return context.getString(R.string.device_admin_disable_warning)
-    }
+    override fun onDisableRequested(context: Context, intent: Intent): CharSequence =
+        context.getString(R.string.device_admin_disable_warning)
 }

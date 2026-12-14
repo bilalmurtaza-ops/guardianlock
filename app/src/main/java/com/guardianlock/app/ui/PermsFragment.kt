@@ -10,6 +10,7 @@ import android.provider.Settings
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.net.toUri
 import androidx.fragment.app.Fragment
@@ -158,12 +159,9 @@ class PermsFragment : Fragment() {
         bindPermissionRow(b.checkDeviceAdmin, b.btnDeviceAdmin, granted = adminOk)
         bindPermissionRow(b.checkBattery, b.btnBattery, granted = batteryOk)
 
-        b.restrictedSettingsBanner.visibility =
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !accessibilityEnabled) {
-                View.VISIBLE
-            } else {
-                View.GONE
-            }
+        val showRestrictedBanner =
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !accessibilityEnabled
+        b.restrictedSettingsBanner.visibility = if (showRestrictedBanner) View.VISIBLE else View.GONE
 
         var allGranted = usageOk && accessibilityOk && overlayOk && adminOk && batteryOk
 
@@ -178,19 +176,18 @@ class PermsFragment : Fragment() {
             b.statusText.setTextColor(ctx.getColor(R.color.accent_green))
             b.statusText.setBackgroundResource(R.drawable.bg_status_green)
         } else {
-            b.statusText.setText(
-                if (accessibilityEnabled && !accessibilityRunning) {
-                    R.string.perms_status_accessibility_stopped
-                } else {
-                    R.string.perms_status_setup_required
-                },
-            )
+            val statusResId = if (accessibilityEnabled && !accessibilityRunning) {
+                R.string.perms_status_accessibility_stopped
+            } else {
+                R.string.perms_status_setup_required
+            }
+            b.statusText.setText(statusResId)
             b.statusText.setTextColor(ctx.getColor(R.color.accent_orange))
             b.statusText.setBackgroundResource(R.drawable.bg_error_orange)
         }
     }
 
-    private fun bindPermissionRow(checkIcon: View, actionButton: android.widget.TextView, granted: Boolean) {
+    private fun bindPermissionRow(checkIcon: View, actionButton: TextView, granted: Boolean) {
         checkIcon.visibility = if (granted) View.VISIBLE else View.GONE
         actionButton.isEnabled = !granted
         actionButton.alpha = if (granted) 0.55f else 1f

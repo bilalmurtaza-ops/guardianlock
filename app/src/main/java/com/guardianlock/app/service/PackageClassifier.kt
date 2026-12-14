@@ -216,9 +216,8 @@ object PackageClassifier {
         return googleOverlayClassHints.any { lowerClass.contains(it) }
     }
 
-    private fun matchesAnyPrefix(packageName: String, prefixes: List<String>): Boolean {
-        return prefixes.any { prefix ->
+    private fun matchesAnyPrefix(packageName: String, prefixes: List<String>): Boolean =
+        prefixes.any { prefix ->
             packageName == prefix || packageName.startsWith("$prefix.")
         }
-    }
 }

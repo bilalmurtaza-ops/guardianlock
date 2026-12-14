@@ -391,13 +391,11 @@ class LiquidGlassTabBar @JvmOverloads constructor(
         return true
     }
 
-    override fun dispatchHoverEvent(event: MotionEvent): Boolean {
-        return accessibilityHelper.dispatchHoverEvent(event) || super.dispatchHoverEvent(event)
-    }
+    override fun dispatchHoverEvent(event: MotionEvent): Boolean =
+        accessibilityHelper.dispatchHoverEvent(event) || super.dispatchHoverEvent(event)
 
-    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        return accessibilityHelper.dispatchKeyEvent(event) || super.dispatchKeyEvent(event)
-    }
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean =
+        accessibilityHelper.dispatchKeyEvent(event) || super.dispatchKeyEvent(event)
 
     override fun onFocusChanged(gainFocus: Boolean, direction: Int, previouslyFocusedRect: Rect?) {
         super.onFocusChanged(gainFocus, direction, previouslyFocusedRect)

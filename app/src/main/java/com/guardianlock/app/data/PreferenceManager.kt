@@ -96,9 +96,8 @@ class PreferenceManager private constructor(context: Context) {
         store.savePin(pin)
     }
 
-    suspend fun verifyPinAndUpgradeIfNeeded(pin: String): Boolean {
-        return store.verifyPinAndUpgradeIfNeeded(pin)
-    }
+    suspend fun verifyPinAndUpgradeIfNeeded(pin: String): Boolean =
+        store.verifyPinAndUpgradeIfNeeded(pin)
 
     fun getLockedApps(): Set<String> = store.currentSnapshot.lockedApps
 
