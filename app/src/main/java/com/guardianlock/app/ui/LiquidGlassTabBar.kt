@@ -419,6 +419,7 @@ class LiquidGlassTabBar @JvmOverloads constructor(
             }
         }
 
+        @Suppress("DEPRECATION")
         override fun onPopulateNodeForVirtualView(
             virtualViewId: Int,
             node: AccessibilityNodeInfoCompat,

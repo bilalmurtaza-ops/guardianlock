@@ -79,6 +79,7 @@ class PremiumToggle @JvmOverloads constructor(
 
     override fun getAccessibilityClassName(): CharSequence = "android.widget.Switch"
 
+    @Suppress("DEPRECATION")
     override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
         super.onInitializeAccessibilityNodeInfo(info)
         info.isCheckable = true

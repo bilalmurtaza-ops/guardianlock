@@ -185,7 +185,7 @@ class ForegroundSessionEngine(
                     }
                 }
 
-                unlockStore.markForegroundVisible(packageName)
+                unlockStore.markForegroundVisible(packageName, nowMs, relockPolicy)
                 unlockStore.currentForegroundPackage = packageName
 
                 if (packageName in lockedApps && !unlockStore.isUnlocked(packageName, nowMs, relockPolicy)) {
@@ -266,7 +266,7 @@ class ForegroundSessionEngine(
 
                 val active = activeAppPackage?.takeIf { it in nonLauncherVisible }
                     ?: nonLauncherVisible.first()
-                unlockStore.markForegroundVisible(active)
+                unlockStore.markForegroundVisible(active, nowMs, relockPolicy)
                 unlockStore.currentForegroundPackage = active
                 if (active == pendingLauncherLockPackage) {
                     cancelPendingLauncherLock()
@@ -316,7 +316,7 @@ class ForegroundSessionEngine(
                 }
                 val active = activeAppPackage?.takeIf { it in nonLauncherVisible }
                     ?: nonLauncherVisible.first()
-                unlockStore.markForegroundVisible(active)
+                unlockStore.markForegroundVisible(active, nowMs, relockPolicy)
                 unlockStore.currentForegroundPackage = active
                 cancelPendingLauncherLock()
             }

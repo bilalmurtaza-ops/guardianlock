@@ -9,7 +9,6 @@ import android.view.animation.AnimationUtils
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
-import androidx.core.view.ViewCompat
 import com.guardianlock.app.R
 import com.guardianlock.app.data.PreferenceManager
 import com.guardianlock.app.security.LockoutOutcome
@@ -73,7 +72,7 @@ class PinPadController(
     private var pinCompleteToken = 0
 
     init {
-        ViewCompat.setAccessibilityLiveRegion(errorText, ViewCompat.ACCESSIBILITY_LIVE_REGION_POLITE)
+        errorText.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         setPinLength(PinValidator.DEFAULT_PIN_LENGTH)
     }
 

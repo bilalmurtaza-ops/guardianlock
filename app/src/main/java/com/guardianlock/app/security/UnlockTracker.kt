@@ -75,8 +75,12 @@ class SessionUnlockStore(initialClock: Clock = DefaultJvmClock) {
         backgroundedAtElapsedMs.remove(packageName)
     }
 
-    fun markForegroundVisible(packageName: String) {
-        if (unlockedApps.containsKey(packageName)) {
+    fun markForegroundVisible(
+        packageName: String,
+        nowElapsedMs: Long = clock.elapsedRealtimeMs(),
+        policy: RelockPolicy = RelockPolicy.IMMEDIATE,
+    ) {
+        if (isUnlocked(packageName, nowElapsedMs, policy)) {
             backgroundedAtElapsedMs.remove(packageName)
         }
     }
@@ -133,7 +137,9 @@ class SessionUnlockStore(initialClock: Clock = DefaultJvmClock) {
         val keys = unlockedApps.keys.toList()
         for (pkg in keys) {
             if (pkg in visiblePackages) {
-                backgroundedAtElapsedMs.remove(pkg)
+                if (isUnlocked(pkg, nowElapsedMs, policy)) {
+                    backgroundedAtElapsedMs.remove(pkg)
+                }
             } else {
                 markBackgrounded(pkg, nowElapsedMs, policy)
             }
