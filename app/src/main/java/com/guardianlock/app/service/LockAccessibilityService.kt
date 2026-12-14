@@ -363,6 +363,8 @@ class LockAccessibilityService : AccessibilityService() {
                 relockPolicy = prefManager.relockPolicy,
                 rolePackages = roles,
                 pipAppPackages = snapshot.pipAppPackages,
+                activeAppPackage = snapshot.activeAppPackage,
+                hasDisplacedAppUnderLauncher = snapshot.hasDisplacedAppUnderLauncher,
             )
             executeAction(action)
         } else if (eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
@@ -528,6 +530,7 @@ class LockAccessibilityService : AccessibilityService() {
             relockPolicy = prefManager.relockPolicy,
             rolePackages = roles,
             hasUrgentSystemYield = snapshot.hasUrgentSystemYield,
+            hasDisplacedAppUnderLauncher = snapshot.hasDisplacedAppUnderLauncher,
         )
         executeAction(action)
     }
@@ -580,6 +583,7 @@ class LockAccessibilityService : AccessibilityService() {
                 relockPolicy = prefManager.relockPolicy,
                 rolePackages = roles,
                 activeAppPackage = snapshot.activeAppPackage,
+                hasDisplacedAppUnderLauncher = snapshot.hasDisplacedAppUnderLauncher,
             )
         }
     }
@@ -655,6 +659,8 @@ class LockAccessibilityService : AccessibilityService() {
                         relockPolicy = prefManager.relockPolicy,
                         rolePackages = roles,
                         pipAppPackages = snapshot.pipAppPackages,
+                        activeAppPackage = snapshot.activeAppPackage,
+                        hasDisplacedAppUnderLauncher = snapshot.hasDisplacedAppUnderLauncher,
                     )
                     executeAction(action)
                 }

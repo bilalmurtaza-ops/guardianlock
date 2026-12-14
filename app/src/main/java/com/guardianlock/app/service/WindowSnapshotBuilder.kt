@@ -16,6 +16,7 @@ object WindowSnapshotBuilder {
     const val FLOATING_OVERLAY_MAX_AREA_RATIO = 0.75f
     const val FULLSCREEN_BASE_MIN_AREA_RATIO = 0.80f
     const val SYSTEM_OVERLAY_MIN_AREA_RATIO = 0.08f
+    const val DISPLACED_APP_MAX_AREA_RATIO = 0.86f
 
     enum class WindowType {
         APPLICATION,
@@ -43,6 +44,7 @@ object WindowSnapshotBuilder {
         val pipAppPackages: Set<String> = emptySet(),
         val hasActiveTransientOverlay: Boolean,
         val hasUrgentSystemYield: Boolean = false,
+        val hasDisplacedAppUnderLauncher: Boolean = false,
     )
 
     fun build(
@@ -58,6 +60,8 @@ object WindowSnapshotBuilder {
         var activeApp: String? = null
         var hasTransientOverlay = false
         var hasUrgentSystemYield = false
+        var nonLauncherVisibleCount = 0
+        var hasShrunkUnfocusedApp = false
 
         val filtered = ArrayList<WindowDescriptor>(windows.size)
         var nonPipAppCount = 0
@@ -108,7 +112,8 @@ object WindowSnapshotBuilder {
 
             if (win.type != WindowType.APPLICATION) {
                 overlays.add(win.packageName)
-                val isInteractiveSystemWindow = win.isActive || win.isFocused
+                val isInteractiveSystemWindow = (win.isActive || win.isFocused) &&
+                    win.boundsAreaRatio >= SYSTEM_OVERLAY_MIN_AREA_RATIO
                 val isLargeTransientSystemOverlay = win.boundsAreaRatio >= SYSTEM_OVERLAY_MIN_AREA_RATIO &&
                     PackageClassifier.isTransientOverlayPackage(
                         packageName = win.packageName,
@@ -152,8 +157,23 @@ object WindowSnapshotBuilder {
                 if (win.isActive || win.isFocused) {
                     activeApp = win.packageName
                 }
+                if (win.packageName !in rolePackages.launchers) {
+                    nonLauncherVisibleCount++
+                    if (!win.isActive &&
+                        !win.isFocused &&
+                        win.boundsAreaRatio < DISPLACED_APP_MAX_AREA_RATIO
+                    ) {
+                        hasShrunkUnfocusedApp = true
+                    }
+                }
             }
         }
+
+        val launcherVisible = visibleApps.any { it in rolePackages.launchers }
+        val launcherOwnsFocus = launcherVisible && (activeApp == null || activeApp in rolePackages.launchers)
+        val hasDisplacedAppUnderLauncher = launcherOwnsFocus &&
+            nonLauncherVisibleCount == 1 &&
+            hasShrunkUnfocusedApp
 
         return WindowSnapshot(
             visibleAppPackages = visibleApps,
@@ -162,6 +182,7 @@ object WindowSnapshotBuilder {
             pipAppPackages = pipApps,
             hasActiveTransientOverlay = hasTransientOverlay,
             hasUrgentSystemYield = hasUrgentSystemYield,
+            hasDisplacedAppUnderLauncher = hasDisplacedAppUnderLauncher,
         )
     }
 }

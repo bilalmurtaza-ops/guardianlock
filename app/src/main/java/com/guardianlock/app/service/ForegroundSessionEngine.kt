@@ -54,6 +54,7 @@ class ForegroundSessionEngine(
     private var pendingLauncherLockPackage: String? = null
     private var pendingLauncherLockDueMs = 0L
     private var pendingLauncherIsRecents = false
+    private var pendingLauncherIsDisplaced = false
 
     fun isTransientOverlayActive(nowMs: Long): Boolean {
         if (transientOverlayActive) return true
@@ -103,6 +104,8 @@ class ForegroundSessionEngine(
         relockPolicy: RelockPolicy = RelockPolicy.IMMEDIATE,
         rolePackages: SystemRolePackages = SystemRolePackages.EMPTY,
         pipAppPackages: Set<String> = emptySet(),
+        activeAppPackage: String? = null,
+        hasDisplacedAppUnderLauncher: Boolean = false,
     ): Action = synchronized(stateLock) {
         if (packageName in pipAppPackages && packageName !in visibleAppPackages) {
             return@synchronized Action.None
@@ -168,13 +171,17 @@ class ForegroundSessionEngine(
                     Action.None
                 } else {
                     val isRecents = PackageClassifier.isRecentsClass(effectiveClass)
-                    val delayMs = if (isRecents) RECENTS_LOCK_GRACE_MS else LAUNCHER_LOCK_GRACE_MS
+                    val activeIsLauncher = activeAppPackage != null &&
+                        isLauncherPackage(activeAppPackage, launcherPackages, rolePackages.launchers)
+                    val isRecentsLike = isRecents || hasDisplacedAppUnderLauncher || activeIsLauncher
+                    val delayMs = if (isRecentsLike) RECENTS_LOCK_GRACE_MS else LAUNCHER_LOCK_GRACE_MS
                     val current = unlockStore.currentForegroundPackage
                     if (current != null && !isLauncherPackage(current, launcherPackages, rolePackages.launchers)) {
                         val requestedDueMs = nowMs + delayMs
                         pendingLauncherLockPackage = current
-                        pendingLauncherIsRecents = pendingLauncherIsRecents || isRecents
-                        pendingLauncherLockDueMs = if (pendingLauncherLockDueMs > 0L && isRecents) {
+                        pendingLauncherIsRecents = pendingLauncherIsRecents || isRecentsLike
+                        pendingLauncherIsDisplaced = pendingLauncherIsDisplaced || hasDisplacedAppUnderLauncher
+                        pendingLauncherLockDueMs = if (pendingLauncherLockDueMs > 0L && isRecentsLike) {
                             minOf(pendingLauncherLockDueMs, requestedDueMs)
                         } else {
                             requestedDueMs
@@ -210,13 +217,12 @@ class ForegroundSessionEngine(
                     lastActivityClassByPackage.remove(prevFg)
                 }
 
-                val pendingPkg = pendingLauncherLockPackage
-                if (pendingPkg != null) {
-                    if (packageName != pendingPkg && pendingPkg !in visibleAppPackages) {
-                        unlockStore.markBackgrounded(pendingPkg, nowMs, relockPolicy)
-                    }
-                    cancelPendingLauncherLock()
-                }
+                settlePendingLauncherLock(
+                    returningPackage = packageName,
+                    visibleAppPackages = visibleAppPackages,
+                    nowMs = nowMs,
+                    relockPolicy = relockPolicy,
+                )
 
                 if (visibleAppPackages.isNotEmpty() && !hasActiveTransientOverlay) {
                     val retained = if (packageName in visibleAppPackages) {
@@ -262,6 +268,7 @@ class ForegroundSessionEngine(
         relockPolicy: RelockPolicy = RelockPolicy.IMMEDIATE,
         rolePackages: SystemRolePackages = SystemRolePackages.EMPTY,
         hasUrgentSystemYield: Boolean = false,
+        hasDisplacedAppUnderLauncher: Boolean = false,
     ): Action = synchronized(stateLock) {
         if (hasUrgentSystemYield) {
             cancelPendingLauncherLock()
@@ -298,16 +305,53 @@ class ForegroundSessionEngine(
         if (!isTransientOverlayActive(nowMs)) {
             if (nonLauncherVisible.isNotEmpty()) {
                 transientOverlayActive = false
-                if (pendingLauncherLockPackage != null &&
-                    pendingLauncherIsRecents &&
-                    (
-                        activeAppPackage == null ||
-                            isLauncherPackage(activeAppPackage, launcherPackages, rolePackages.launchers)
-                        )
-                ) {
-                    // Launcher Recents owns focus even while card previews stay visible underneath.
+                val launcherOwnsFocus = isLauncherOwnedFocus(
+                    visibleAppPackages = visibleAppPackages,
+                    activeAppPackage = activeAppPackage,
+                    launcherPackages = launcherPackages,
+                    roleLaunchers = rolePackages.launchers,
+                )
+                if (launcherOwnsFocus || hasDisplacedAppUnderLauncher) {
+                    // Launcher Recents owns focus (including QuickstepLauncher) while task previews stay listed.
+                    val pendingPkg = pendingLauncherLockPackage
+                    if (pendingPkg != null) {
+                        pendingLauncherIsRecents = true
+                        pendingLauncherIsDisplaced = pendingLauncherIsDisplaced || hasDisplacedAppUnderLauncher
+                        val maxDueMs = nowMs + RECENTS_LOCK_GRACE_MS
+                        if (hasDisplacedAppUnderLauncher && pendingLauncherLockDueMs > maxDueMs) {
+                            pendingLauncherLockDueMs = maxDueMs
+                        }
+                        return@synchronized Action.None
+                    }
+                    val targetPkg = unlockStore.currentForegroundPackage?.takeIf {
+                        !isLauncherPackage(it, launcherPackages, rolePackages.launchers)
+                    } ?: nonLauncherVisible.firstOrNull { it in lockedApps }
+                    if (targetPkg != null &&
+                        (
+                            unlockStore.isUnlocked(targetPkg, nowMs, relockPolicy) ||
+                                currentlyShowingOverlayPackage != null
+                            )
+                    ) {
+                        pendingLauncherLockPackage = targetPkg
+                        pendingLauncherIsRecents = true
+                        pendingLauncherIsDisplaced = hasDisplacedAppUnderLauncher
+                        pendingLauncherLockDueMs = nowMs + RECENTS_LOCK_GRACE_MS
+                        return@synchronized if (currentlyShowingOverlayPackage != null) {
+                            Action.DismissAndScheduleLauncherLock(RECENTS_LOCK_GRACE_MS)
+                        } else {
+                            Action.ScheduleLauncherLock(RECENTS_LOCK_GRACE_MS)
+                        }
+                    }
                     return@synchronized Action.None
                 }
+
+                settlePendingLauncherLock(
+                    returningPackage = null,
+                    visibleAppPackages = visibleAppPackages,
+                    nowMs = nowMs,
+                    relockPolicy = relockPolicy,
+                )
+
                 unlockStore.retainOnlyUnlocked(nonLauncherVisible, nowMs, relockPolicy)
 
                 for (pkg in nonLauncherVisible) {
@@ -404,6 +448,7 @@ class ForegroundSessionEngine(
         relockPolicy: RelockPolicy = RelockPolicy.IMMEDIATE,
         rolePackages: SystemRolePackages = SystemRolePackages.EMPTY,
         activeAppPackage: String? = null,
+        hasDisplacedAppUnderLauncher: Boolean = false,
     ) {
         val nonLauncherVisible = visibleAppPackages.filterTo(HashSet()) {
             !isLauncherPackage(it, launcherPackages, rolePackages.launchers)
@@ -413,12 +458,16 @@ class ForegroundSessionEngine(
             if (hasActiveTransientOverlay || isTransientOverlayActive(nowMs) || nowMs < pendingLauncherLockDueMs) {
                 return
             }
+            val launcherOwnsFocus = isLauncherOwnedFocus(
+                visibleAppPackages = visibleAppPackages,
+                activeAppPackage = activeAppPackage,
+                launcherPackages = launcherPackages,
+                roleLaunchers = rolePackages.launchers,
+            )
             val effectiveVisible = if (
-                pendingLauncherIsRecents &&
-                (
-                    activeAppPackage == null ||
-                        isLauncherPackage(activeAppPackage, launcherPackages, rolePackages.launchers)
-                    )
+                launcherOwnsFocus ||
+                hasDisplacedAppUnderLauncher ||
+                (pendingLauncherIsRecents && activeAppPackage == null)
             ) {
                 emptySet()
             } else {
@@ -437,9 +486,42 @@ class ForegroundSessionEngine(
     private fun isLauncherPackage(pkg: String, primary: Set<String>, secondary: Set<String>): Boolean =
         pkg in primary || pkg in secondary
 
+    private fun isLauncherOwnedFocus(
+        visibleAppPackages: Set<String>,
+        activeAppPackage: String?,
+        launcherPackages: Set<String>,
+        roleLaunchers: Set<String>,
+    ): Boolean {
+        val launcherVisible = visibleAppPackages.any { isLauncherPackage(it, launcherPackages, roleLaunchers) }
+        return launcherVisible &&
+            (activeAppPackage == null || isLauncherPackage(activeAppPackage, launcherPackages, roleLaunchers))
+    }
+
+    private fun settlePendingLauncherLock(
+        returningPackage: String?,
+        visibleAppPackages: Set<String>,
+        nowMs: Long,
+        relockPolicy: RelockPolicy,
+    ) {
+        val pendingPkg = pendingLauncherLockPackage ?: return
+        val pendingGraceElapsed = pendingLauncherLockDueMs > 0L && nowMs >= pendingLauncherLockDueMs
+        val leftScreen = returningPackage != null && returningPackage != pendingPkg && pendingPkg !in visibleAppPackages
+        val recentsTimedOutOrDisplaced = pendingLauncherIsDisplaced || pendingGraceElapsed
+        val shouldBackgroundPending = if (returningPackage != null) {
+            leftScreen || (returningPackage == pendingPkg && recentsTimedOutOrDisplaced)
+        } else {
+            recentsTimedOutOrDisplaced
+        }
+        if (shouldBackgroundPending) {
+            unlockStore.markBackgrounded(pendingPkg, nowMs, relockPolicy)
+        }
+        cancelPendingLauncherLock()
+    }
+
     private fun cancelPendingLauncherLock() {
         pendingLauncherLockPackage = null
         pendingLauncherLockDueMs = 0L
         pendingLauncherIsRecents = false
+        pendingLauncherIsDisplaced = false
     }
 }

@@ -733,4 +733,177 @@ class ForegroundSessionEngineTest {
         )
         assertEquals(Action.ShowLock(youtube), expandAction)
     }
+
+    @Test
+    fun `one ui quickstep recents with active launcher locks previewed app after grace and prompts on return`() {
+        val locked = setOf(instagram)
+        unlockStore.currentForegroundPackage = instagram
+        unlockStore.unlock(instagram)
+
+        val quickstepAction = engine.onWindowStateChanged(
+            packageName = samsungLauncher,
+            className = "com.android.launcher3.uioverlays.QuickstepLauncher",
+            isOverlayWindow = false,
+            visibleAppPackages = setOf(instagram, samsungLauncher),
+            hasActiveTransientOverlay = false,
+            nowMs = 10_000L,
+            selfPackage = selfPkg,
+            launcherPackages = launchers,
+            lockedApps = locked,
+            currentlyShowingOverlayPackage = null,
+            activeAppPackage = samsungLauncher,
+        )
+        assertEquals(
+            Action.ScheduleLauncherLock(ForegroundSessionEngine.RECENTS_LOCK_GRACE_MS),
+            quickstepAction,
+        )
+
+        val midWindowsChanged = engine.onWindowsChanged(
+            visibleAppPackages = setOf(instagram, samsungLauncher),
+            activeAppPackage = samsungLauncher,
+            hasActiveTransientOverlay = false,
+            nowMs = 10_040L,
+            selfPackage = selfPkg,
+            launcherPackages = launchers,
+            lockedApps = locked,
+            currentlyShowingOverlayPackage = null,
+        )
+        assertEquals(Action.None, midWindowsChanged)
+        assertTrue(unlockStore.isUnlocked(instagram))
+
+        engine.onLauncherGraceExpired(
+            nowMs = 10_000L + ForegroundSessionEngine.RECENTS_LOCK_GRACE_MS + 10L,
+            visibleAppPackages = setOf(instagram, samsungLauncher),
+            hasActiveTransientOverlay = false,
+            launcherPackages = launchers,
+            activeAppPackage = samsungLauncher,
+        )
+        assertFalse(unlockStore.isUnlocked(instagram))
+
+        val returnAction = engine.onWindowStateChanged(
+            packageName = instagram,
+            className = "com.instagram.mainactivity.InstagramMainActivity",
+            isOverlayWindow = false,
+            visibleAppPackages = setOf(instagram),
+            hasActiveTransientOverlay = false,
+            nowMs = 11_000L,
+            selfPackage = selfPkg,
+            launcherPackages = launchers,
+            lockedApps = locked,
+            currentlyShowingOverlayPackage = null,
+            activeAppPackage = instagram,
+        )
+        assertEquals(Action.ShowLock(instagram), returnAction)
+    }
+
+    @Test
+    fun `windows changed alone with active launcher and previewed app schedules recents lock`() {
+        val locked = setOf(instagram)
+        unlockStore.currentForegroundPackage = instagram
+        unlockStore.unlock(instagram)
+
+        val action = engine.onWindowsChanged(
+            visibleAppPackages = setOf(instagram, samsungLauncher),
+            activeAppPackage = samsungLauncher,
+            hasActiveTransientOverlay = false,
+            nowMs = 12_000L,
+            selfPackage = selfPkg,
+            launcherPackages = launchers,
+            lockedApps = locked,
+            currentlyShowingOverlayPackage = null,
+        )
+        assertEquals(
+            Action.ScheduleLauncherLock(ForegroundSessionEngine.RECENTS_LOCK_GRACE_MS),
+            action,
+        )
+
+        engine.onLauncherGraceExpired(
+            nowMs = 12_000L + ForegroundSessionEngine.RECENTS_LOCK_GRACE_MS + 10L,
+            visibleAppPackages = setOf(instagram, samsungLauncher),
+            hasActiveTransientOverlay = false,
+            launcherPackages = launchers,
+            activeAppPackage = samsungLauncher,
+        )
+        assertFalse(unlockStore.isUnlocked(instagram))
+    }
+
+    @Test
+    fun `displacing app toward recents and immediately returning locks instantly under immediate policy`() {
+        val locked = setOf(instagram)
+        unlockStore.currentForegroundPackage = instagram
+        unlockStore.unlock(instagram)
+
+        val dragStartAction = engine.onWindowsChanged(
+            visibleAppPackages = setOf(instagram, samsungLauncher),
+            activeAppPackage = samsungLauncher,
+            hasActiveTransientOverlay = false,
+            nowMs = 15_000L,
+            selfPackage = selfPkg,
+            launcherPackages = launchers,
+            lockedApps = locked,
+            currentlyShowingOverlayPackage = null,
+            hasDisplacedAppUnderLauncher = true,
+        )
+        assertEquals(
+            Action.ScheduleLauncherLock(ForegroundSessionEngine.RECENTS_LOCK_GRACE_MS),
+            dragStartAction,
+        )
+
+        val releaseBackAction = engine.onWindowsChanged(
+            visibleAppPackages = setOf(instagram),
+            activeAppPackage = instagram,
+            hasActiveTransientOverlay = false,
+            nowMs = 15_060L,
+            selfPackage = selfPkg,
+            launcherPackages = launchers,
+            lockedApps = locked,
+            currentlyShowingOverlayPackage = null,
+            hasDisplacedAppUnderLauncher = false,
+        )
+        assertEquals(Action.ShowLock(instagram), releaseBackAction)
+        assertFalse(unlockStore.isUnlocked(instagram))
+    }
+
+    @Test
+    fun `displacing app toward recents also locks on window state return before grace expires`() {
+        val locked = setOf(instagram)
+        unlockStore.currentForegroundPackage = instagram
+        unlockStore.unlock(instagram)
+
+        val dragAction = engine.onWindowStateChanged(
+            packageName = samsungLauncher,
+            className = "com.android.launcher3.uioverlays.QuickstepLauncher",
+            isOverlayWindow = false,
+            visibleAppPackages = setOf(instagram, samsungLauncher),
+            hasActiveTransientOverlay = false,
+            nowMs = 16_000L,
+            selfPackage = selfPkg,
+            launcherPackages = launchers,
+            lockedApps = locked,
+            currentlyShowingOverlayPackage = null,
+            activeAppPackage = samsungLauncher,
+            hasDisplacedAppUnderLauncher = true,
+        )
+        assertEquals(
+            Action.ScheduleLauncherLock(ForegroundSessionEngine.RECENTS_LOCK_GRACE_MS),
+            dragAction,
+        )
+
+        val returnAction = engine.onWindowStateChanged(
+            packageName = instagram,
+            className = "com.instagram.mainactivity.InstagramMainActivity",
+            isOverlayWindow = false,
+            visibleAppPackages = setOf(instagram),
+            hasActiveTransientOverlay = false,
+            nowMs = 16_050L,
+            selfPackage = selfPkg,
+            launcherPackages = launchers,
+            lockedApps = locked,
+            currentlyShowingOverlayPackage = null,
+            activeAppPackage = instagram,
+            hasDisplacedAppUnderLauncher = false,
+        )
+        assertEquals(Action.ShowLock(instagram), returnAction)
+        assertFalse(unlockStore.isUnlocked(instagram))
+    }
 }

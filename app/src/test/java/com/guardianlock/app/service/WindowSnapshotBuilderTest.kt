@@ -308,4 +308,105 @@ class WindowSnapshotBuilderTest {
         assertTrue(snap.hasUrgentSystemYield)
         assertEquals(setOf(instagram), snap.visibleAppPackages)
     }
+
+    @Test
+    fun `focused thin gesture navigation bar does not trigger hasActiveTransientOverlay`() {
+        val windows = listOf(
+            WindowDescriptor(
+                packageName = instagram,
+                type = WindowType.APPLICATION,
+                isActive = false,
+                isFocused = false,
+                boundsAreaRatio = 1f,
+                layer = 0,
+            ),
+            WindowDescriptor(
+                packageName = samsungLauncher,
+                type = WindowType.APPLICATION,
+                isActive = true,
+                isFocused = true,
+                boundsAreaRatio = 1f,
+                layer = 10,
+            ),
+            WindowDescriptor(
+                packageName = systemUi,
+                type = WindowType.SYSTEM,
+                isActive = true,
+                isFocused = true,
+                boundsAreaRatio = 0.03f,
+                layer = 50,
+            ),
+        )
+
+        val snap = WindowSnapshotBuilder.build(
+            windows = windows,
+            selfPackage = selfPkg,
+            lockedApps = setOf(instagram),
+            rolePackages = roles,
+        )
+
+        assertFalse(snap.hasActiveTransientOverlay)
+        assertEquals(samsungLauncher, snap.activeAppPackage)
+    }
+
+    @Test
+    fun `shrunk unfocused app under active launcher marks displaced while active popup over launcher does not`() {
+        val displacedWindows = listOf(
+            WindowDescriptor(
+                packageName = samsungLauncher,
+                type = WindowType.APPLICATION,
+                isActive = true,
+                isFocused = true,
+                boundsAreaRatio = 1f,
+                layer = 0,
+            ),
+            WindowDescriptor(
+                packageName = instagram,
+                type = WindowType.APPLICATION,
+                isActive = false,
+                isFocused = false,
+                boundsAreaRatio = 0.72f,
+                layer = 10,
+            ),
+        )
+
+        val displacedSnap = WindowSnapshotBuilder.build(
+            windows = displacedWindows,
+            selfPackage = selfPkg,
+            lockedApps = setOf(instagram),
+            rolePackages = roles,
+        )
+
+        assertTrue(displacedSnap.hasDisplacedAppUnderLauncher)
+        assertEquals(samsungLauncher, displacedSnap.activeAppPackage)
+
+        val activePopupWindows = listOf(
+            WindowDescriptor(
+                packageName = samsungLauncher,
+                type = WindowType.APPLICATION,
+                isActive = false,
+                isFocused = false,
+                boundsAreaRatio = 1f,
+                layer = 0,
+            ),
+            WindowDescriptor(
+                packageName = instagram,
+                type = WindowType.APPLICATION,
+                isActive = true,
+                isFocused = true,
+                boundsAreaRatio = 0.45f,
+                layer = 15,
+            ),
+        )
+
+        val popupSnap = WindowSnapshotBuilder.build(
+            windows = activePopupWindows,
+            selfPackage = selfPkg,
+            lockedApps = setOf(instagram),
+            rolePackages = roles,
+        )
+
+        assertFalse(popupSnap.hasDisplacedAppUnderLauncher)
+        assertEquals(instagram, popupSnap.activeAppPackage)
+    }
 }
