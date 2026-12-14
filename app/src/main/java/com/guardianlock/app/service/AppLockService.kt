@@ -10,13 +10,11 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.content.res.Configuration
 import android.os.Build
 import android.os.IBinder
 import android.os.SystemClock
-import android.view.inputmethod.InputMethodManager
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.guardianlock.app.GuardianLockApp
@@ -56,6 +54,7 @@ class AppLockService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private lateinit var prefManager: PreferenceManager
+    private lateinit var roleResolver: CachedSystemRoleResolver
     private var notificationManager: NotificationManager? = null
 
     private var fallbackOverlayController: LockOverlayController? = null
@@ -63,12 +62,6 @@ class AppLockService : Service() {
     private var fallbackPollJob: Job? = null
     private var fallbackLauncherJob: Job? = null
     private var monitorJob: Job? = null
-
-    @Volatile
-    private var launcherPackages: Set<String> = emptySet()
-
-    @Volatile
-    private var imePackages: Set<String> = emptySet()
 
     @Volatile
     private var lastFallbackEventTs = 0L
@@ -101,9 +94,8 @@ class AppLockService : Service() {
     override fun onCreate() {
         super.onCreate()
         prefManager = PreferenceManager.getInstance(this)
+        roleResolver = CachedSystemRoleResolver(this)
         notificationManager = getSystemService(NotificationManager::class.java)
-        launcherPackages = resolveLauncherPackages()
-        imePackages = resolveImePackages()
 
         val filter = IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_OFF)
@@ -239,6 +231,8 @@ class AppLockService : Service() {
 
                 withContext(Dispatchers.Main.immediate) {
                     if (LockAccessibilityService.isRunning) return@withContext
+                    val mainNowMs = SystemClock.elapsedRealtime()
+                    val roles = roleResolver.get(mainNowMs)
                     val activeLockPkg = fallbackOverlayController?.currentLockedPackage
                         ?: LockScreenActivity.activeLockedPackage
                     val action = fallbackSessionEngine.onWindowStateChanged(
@@ -247,13 +241,14 @@ class AppLockService : Service() {
                         isOverlayWindow = false,
                         visibleAppPackages = emptySet(),
                         hasActiveTransientOverlay = false,
-                        nowMs = SystemClock.elapsedRealtime(),
+                        nowMs = mainNowMs,
                         selfPackage = packageName,
-                        launcherPackages = launcherPackages,
+                        launcherPackages = roles.launchers,
                         lockedApps = prefManager.getLockedApps(),
                         currentlyShowingOverlayPackage = activeLockPkg,
-                        imePackages = imePackages,
+                        imePackages = roles.imes,
                         relockPolicy = prefManager.relockPolicy,
+                        rolePackages = roles,
                     )
                     executeFallbackAction(action)
                 }
@@ -286,12 +281,15 @@ class AppLockService : Service() {
         fallbackLauncherJob?.cancel()
         fallbackLauncherJob = serviceScope.launch {
             delay(delayMs)
+            val nowMs = SystemClock.elapsedRealtime()
+            val roles = roleResolver.get(nowMs)
             fallbackSessionEngine.onLauncherGraceExpired(
-                nowMs = SystemClock.elapsedRealtime(),
-                visibleAppPackages = launcherPackages,
+                nowMs = nowMs,
+                visibleAppPackages = roles.launchers,
                 hasActiveTransientOverlay = false,
-                launcherPackages = launcherPackages,
+                launcherPackages = roles.launchers,
                 relockPolicy = prefManager.relockPolicy,
+                rolePackages = roles,
             )
         }
     }
@@ -329,17 +327,6 @@ class AppLockService : Service() {
             startActivity(homeIntent)
         } catch (_: Exception) {
         }
-    }
-
-    private fun resolveLauncherPackages(): Set<String> {
-        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
-        return packageManager.queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY)
-            .mapTo(HashSet()) { it.activityInfo.packageName }
-    }
-
-    private fun resolveImePackages(): Set<String> {
-        val imm = getSystemService(InputMethodManager::class.java) ?: return emptySet()
-        return imm.enabledInputMethodList.mapNotNullTo(HashSet()) { it.packageName }
     }
 
     private fun createNotification(

@@ -465,4 +465,272 @@ class ForegroundSessionEngineTest {
         }
         assertEquals(ForegroundSessionEngine.MAX_TRACKED_PACKAGES, engine.getTrackedActivityClassCount())
     }
+
+    @Test
+    fun `extended 10s gemini session with system ui and keyboard events keeps instagram unlocked`() {
+        val locked = setOf(instagram)
+        unlockStore.currentForegroundPackage = instagram
+        unlockStore.unlock(instagram)
+
+        val geminiAction = engine.onWindowStateChanged(
+            packageName = "com.google.android.apps.bard",
+            className = "com.google.android.apps.search.assistant.surfaces.voice.robin.ui.RobinActivity",
+            isOverlayWindow = true,
+            visibleAppPackages = setOf(instagram),
+            hasActiveTransientOverlay = true,
+            nowMs = 1_000L,
+            selfPackage = selfPkg,
+            launcherPackages = launchers,
+            lockedApps = locked,
+            currentlyShowingOverlayPackage = null,
+        )
+        assertEquals(Action.None, geminiAction)
+
+        // User interacts with Gemini + keyboard + SystemUI for 10 seconds
+        for (step in 1..10) {
+            val sysAction = engine.onWindowStateChanged(
+                packageName = "com.android.systemui",
+                className = "android.widget.FrameLayout",
+                isOverlayWindow = true,
+                visibleAppPackages = emptySet(),
+                hasActiveTransientOverlay = true,
+                nowMs = 1_000L + step * 1_000L,
+                selfPackage = selfPkg,
+                launcherPackages = launchers,
+                lockedApps = locked,
+                currentlyShowingOverlayPackage = null,
+            )
+            assertEquals(Action.None, sysAction)
+        }
+
+        // Gemini dismisses back to Instagram after 10.2s -> stays unlocked
+        val returnWinAction = engine.onWindowsChanged(
+            visibleAppPackages = setOf(instagram),
+            activeAppPackage = instagram,
+            hasActiveTransientOverlay = false,
+            nowMs = 11_200L,
+            selfPackage = selfPkg,
+            launcherPackages = launchers,
+            lockedApps = locked,
+            currentlyShowingOverlayPackage = null,
+        )
+        assertEquals(Action.None, returnWinAction)
+        assertTrue(unlockStore.isUnlocked(instagram))
+    }
+
+    @Test
+    fun `notification shade and direct reply preserve instagram unlock until switching to another app`() {
+        val locked = setOf(instagram, whatsapp)
+        unlockStore.currentForegroundPackage = instagram
+        unlockStore.unlock(instagram)
+
+        // Notification shade pulled down + direct reply
+        val shadeAction = engine.onWindowsChanged(
+            visibleAppPackages = setOf(instagram),
+            activeAppPackage = null,
+            hasActiveTransientOverlay = true,
+            nowMs = 2_000L,
+            selfPackage = selfPkg,
+            launcherPackages = launchers,
+            lockedApps = locked,
+            currentlyShowingOverlayPackage = null,
+        )
+        assertEquals(Action.None, shadeAction)
+        assertTrue(unlockStore.isUnlocked(instagram))
+
+        // Tapping a WhatsApp notification launches WhatsApp and locks Instagram
+        val tapWaAction = engine.onWindowStateChanged(
+            packageName = whatsapp,
+            className = "com.whatsapp.HomeActivity",
+            isOverlayWindow = false,
+            visibleAppPackages = setOf(whatsapp),
+            hasActiveTransientOverlay = false,
+            nowMs = 4_000L,
+            selfPackage = selfPkg,
+            launcherPackages = launchers,
+            lockedApps = locked,
+            currentlyShowingOverlayPackage = null,
+        )
+        assertEquals(Action.ShowLock(whatsapp), tapWaAction)
+        assertFalse(unlockStore.isUnlocked(instagram))
+    }
+
+    @Test
+    fun `incoming call yields active lock overlay without unlocking app and re-locks after call`() {
+        val locked = setOf(instagram)
+        unlockStore.currentForegroundPackage = instagram
+
+        // Incoming call while Instagram lock overlay is showing
+        val callAction = engine.onWindowStateChanged(
+            packageName = "com.samsung.android.incallui",
+            className = "com.android.incallui.InCallActivity",
+            isOverlayWindow = false,
+            visibleAppPackages = emptySet(),
+            hasActiveTransientOverlay = false,
+            nowMs = 1_000L,
+            selfPackage = selfPkg,
+            launcherPackages = launchers,
+            lockedApps = locked,
+            currentlyShowingOverlayPackage = instagram,
+        )
+        assertEquals(Action.DismissOverlay, callAction)
+        assertFalse(unlockStore.isUnlocked(instagram))
+
+        // Returning to Instagram after call ends immediately shows lock again
+        val returnAction = engine.onWindowStateChanged(
+            packageName = instagram,
+            className = "com.instagram.mainactivity.InstagramMainActivity",
+            isOverlayWindow = false,
+            visibleAppPackages = setOf(instagram),
+            hasActiveTransientOverlay = false,
+            nowMs = 20_000L,
+            selfPackage = selfPkg,
+            launcherPackages = launchers,
+            lockedApps = locked,
+            currentlyShowingOverlayPackage = null,
+        )
+        assertEquals(Action.ShowLock(instagram), returnAction)
+    }
+
+    @Test
+    fun `recents under instant mode locks after RECENTS_LOCK_GRACE_MS even if paused preview stays listed`() {
+        val locked = setOf(instagram)
+        unlockStore.currentForegroundPackage = instagram
+        unlockStore.unlock(instagram)
+
+        val recentsAction = engine.onWindowStateChanged(
+            packageName = samsungLauncher,
+            className = "com.sec.android.app.launcher.recents.RecentsActivity",
+            isOverlayWindow = false,
+            visibleAppPackages = setOf(instagram, samsungLauncher),
+            hasActiveTransientOverlay = false,
+            nowMs = 5_000L,
+            selfPackage = selfPkg,
+            launcherPackages = launchers,
+            lockedApps = locked,
+            currentlyShowingOverlayPackage = null,
+        )
+        assertEquals(
+            Action.ScheduleLauncherLock(ForegroundSessionEngine.RECENTS_LOCK_GRACE_MS),
+            recentsAction,
+        )
+
+        // Intermediate TYPE_WINDOWS_CHANGED where launcher still owns active focus must not cancel timer
+        val midTransition = engine.onWindowsChanged(
+            visibleAppPackages = setOf(instagram, samsungLauncher),
+            activeAppPackage = samsungLauncher,
+            hasActiveTransientOverlay = false,
+            nowMs = 5_050L,
+            selfPackage = selfPkg,
+            launcherPackages = launchers,
+            lockedApps = locked,
+            currentlyShowingOverlayPackage = null,
+        )
+        assertEquals(Action.None, midTransition)
+        assertTrue(unlockStore.isUnlocked(instagram))
+
+        // Once 120ms expires while launcher still holds focus, Instagram locks
+        engine.onLauncherGraceExpired(
+            nowMs = 5_000L + ForegroundSessionEngine.RECENTS_LOCK_GRACE_MS + 10L,
+            visibleAppPackages = setOf(instagram, samsungLauncher),
+            hasActiveTransientOverlay = false,
+            launcherPackages = launchers,
+            activeAppPackage = samsungLauncher,
+        )
+        assertFalse(unlockStore.isUnlocked(instagram))
+    }
+
+    @Test
+    fun `leaving google app clears cached SearchActivity so later circle to search does not false-lock`() {
+        val locked = setOf(instagram, googleApp)
+
+        engine.onWindowStateChanged(
+            packageName = googleApp,
+            className = "com.google.android.googlequicksearchbox.SearchActivity",
+            isOverlayWindow = false,
+            visibleAppPackages = setOf(googleApp),
+            hasActiveTransientOverlay = false,
+            nowMs = 1_000L,
+            selfPackage = selfPkg,
+            launcherPackages = launchers,
+            lockedApps = locked,
+            currentlyShowingOverlayPackage = null,
+        )
+        assertEquals(
+            "com.google.android.googlequicksearchbox.SearchActivity",
+            engine.getLastActivityClass(googleApp),
+        )
+
+        // Switch to Instagram -> Google app's stale class must be evicted
+        unlockStore.unlock(instagram)
+        engine.onWindowStateChanged(
+            packageName = instagram,
+            className = "com.instagram.mainactivity.InstagramMainActivity",
+            isOverlayWindow = false,
+            visibleAppPackages = setOf(instagram),
+            hasActiveTransientOverlay = false,
+            nowMs = 2_000L,
+            selfPackage = selfPkg,
+            launcherPackages = launchers,
+            lockedApps = locked,
+            currentlyShowingOverlayPackage = null,
+        )
+        assertEquals(null, engine.getLastActivityClass(googleApp))
+    }
+
+    @Test
+    fun `pip youtube stays silent over chrome and re-locks when expanded back to fullscreen`() {
+        val locked = setOf(youtube)
+        unlockStore.currentForegroundPackage = youtube
+        unlockStore.unlock(youtube)
+
+        // User switches to Chrome while YouTube shrinks to PiP (visibleAppPackages={chrome}, pipAppPackages={youtube})
+        val chromeAction = engine.onWindowStateChanged(
+            packageName = chrome,
+            className = "com.google.android.apps.chrome.Main",
+            isOverlayWindow = false,
+            visibleAppPackages = setOf(chrome),
+            hasActiveTransientOverlay = false,
+            nowMs = 1_000L,
+            selfPackage = selfPkg,
+            launcherPackages = launchers,
+            lockedApps = locked,
+            currentlyShowingOverlayPackage = null,
+            pipAppPackages = setOf(youtube),
+        )
+        assertEquals(Action.None, chromeAction)
+        assertFalse(unlockStore.isUnlocked(youtube))
+
+        // Spurious window state event from PiP YouTube never triggers full-screen lock
+        val pipNoiseAction = engine.onWindowStateChanged(
+            packageName = youtube,
+            className = "com.google.android.youtube.PlayerActivity",
+            isOverlayWindow = false,
+            visibleAppPackages = setOf(chrome),
+            hasActiveTransientOverlay = false,
+            nowMs = 1_500L,
+            selfPackage = selfPkg,
+            launcherPackages = launchers,
+            lockedApps = locked,
+            currentlyShowingOverlayPackage = null,
+            pipAppPackages = setOf(youtube),
+        )
+        assertEquals(Action.None, pipNoiseAction)
+
+        // Expanding PiP YouTube back to full-screen prompts for PIN immediately
+        val expandAction = engine.onWindowStateChanged(
+            packageName = youtube,
+            className = "com.google.android.youtube.HomeActivity",
+            isOverlayWindow = false,
+            visibleAppPackages = setOf(youtube),
+            hasActiveTransientOverlay = false,
+            nowMs = 3_000L,
+            selfPackage = selfPkg,
+            launcherPackages = launchers,
+            lockedApps = locked,
+            currentlyShowingOverlayPackage = null,
+            pipAppPackages = emptySet(),
+        )
+        assertEquals(Action.ShowLock(youtube), expandAction)
+    }
 }

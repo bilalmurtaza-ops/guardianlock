@@ -62,7 +62,7 @@ Biometric authentication (`BiometricPrompt`) is intentionally excluded:
 ### What GuardianLock Defends Against
 - Casual physical access to an unlocked phone (handing a device to someone temporarily).
 - Recents switcher previews, screen capture/recording of PIN entry, and autofill/keyboard telemetry harvesting.
-- Quick switching races via launchers, Split Screen, Pop-up View, Circle to Search, Song Search, or Gemini overlays.
+- Quick switching races via launchers, Recents, Split Screen, Pop-up View, Picture-in-Picture, Circle to Search, Song Search, Gemini, Notification Shade / Direct Reply, or Autofill sheets (with immediate urgent yield for incoming calls and emergency/alarm screens without unlocking protected apps underneath).
 - Cooldown bypasses via manual clock adjustment or rebooting.
 - Casual uninstallation when Device Admin and Settings-locking are enabled.
 

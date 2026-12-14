@@ -1,5 +1,6 @@
 package com.guardianlock.app.security
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -96,5 +97,50 @@ class UnlockTrackerTest {
 
         clock.elapsedMs = 20_000L
         assertFalse(store.isUnlocked("com.instagram.android", clock.elapsedMs, RelockPolicy.GRACE_15_SECONDS))
+    }
+
+    @Test
+    fun `all relock policy presets round-trip storage keys and honor exact durations`() {
+        val timedPolicies = listOf(
+            RelockPolicy.GRACE_10_SECONDS to 10_000L,
+            RelockPolicy.GRACE_15_SECONDS to 15_000L,
+            RelockPolicy.GRACE_30_SECONDS to 30_000L,
+            RelockPolicy.GRACE_60_SECONDS to 60_000L,
+            RelockPolicy.GRACE_5_MINUTES to 300_000L,
+            RelockPolicy.GRACE_15_MINUTES to 900_000L,
+        )
+
+        for (policy in RelockPolicy.entries) {
+            assertEquals(policy, RelockPolicy.fromStorageKey(policy.storageKey))
+        }
+        assertEquals(RelockPolicy.IMMEDIATE, RelockPolicy.fromStorageKey("unknown_key"))
+
+        for ((policy, graceMs) in timedPolicies) {
+            assertTrue(policy.isGraceTimed)
+            val clock = FakeClock(elapsedMs = 10_000L)
+            val store = SessionUnlockStore(clock)
+            store.unlock("com.instagram.android")
+            store.markBackgrounded("com.instagram.android", clock.elapsedMs, policy)
+
+            clock.elapsedMs = 10_000L + graceMs - 1L
+            assertTrue(
+                "Expected unlocked just before ${policy.storageKey} expiry",
+                store.isUnlocked("com.instagram.android", clock.elapsedMs, policy),
+            )
+
+            clock.elapsedMs = 10_000L + graceMs
+            assertFalse(
+                "Expected locked at exact ${policy.storageKey} expiry",
+                store.isUnlocked("com.instagram.android", clock.elapsedMs, policy),
+            )
+        }
+
+        // Screen-off-only remains unlocked across long durations until explicit lockAll()
+        val store = SessionUnlockStore(FakeClock())
+        store.unlock("com.instagram.android")
+        store.markBackgrounded("com.instagram.android", 1_000L, RelockPolicy.ON_SCREEN_OFF_ONLY)
+        assertTrue(store.isUnlocked("com.instagram.android", 86_400_000L, RelockPolicy.ON_SCREEN_OFF_ONLY))
+        store.lockAll()
+        assertFalse(store.isUnlocked("com.instagram.android", 86_400_001L, RelockPolicy.ON_SCREEN_OFF_ONLY))
     }
 }

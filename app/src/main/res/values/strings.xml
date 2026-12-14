@@ -134,11 +134,24 @@
 
     <string name="auth_section_preferences">Preferences</string>
     <string name="auth_relock_title">Auto-Relock Timing</string>
-    <string name="auth_relock_desc">Choose when unlocked apps lock again after switching away (always locks on screen off)</string>
+    <string name="auth_relock_desc">Choose when unlocked apps lock again after leaving them</string>
     <string name="auth_relock_immediate">Instant</string>
+    <string name="auth_relock_10s">10s</string>
     <string name="auth_relock_15s">15s</string>
+    <string name="auth_relock_30s">30s</string>
     <string name="auth_relock_60s">1m</string>
+    <string name="auth_relock_5m">5m</string>
+    <string name="auth_relock_15m">15m</string>
     <string name="auth_relock_screen_off">Screen Off</string>
+    <string name="auth_relock_duration_10s">10 seconds</string>
+    <string name="auth_relock_duration_15s">15 seconds</string>
+    <string name="auth_relock_duration_30s">30 seconds</string>
+    <string name="auth_relock_duration_1m">1 minute</string>
+    <string name="auth_relock_duration_5m">5 minutes</string>
+    <string name="auth_relock_duration_15m">15 minutes</string>
+    <string name="auth_relock_summary_immediate">Locks immediately when you open Recents, switch apps, or go Home. Always locks when screen turns off.</string>
+    <string name="auth_relock_summary_timed">Stays unlocked for %1$s after leaving an app. Always locks when screen turns off.</string>
+    <string name="auth_relock_summary_screen_off">Stays unlocked while switching apps until your screen turns off.</string>
     <string name="auth_wink_title">Unlock Animation</string>
     <string name="auth_wink_desc">Show wink animation on successful unlock</string>
     <string name="auth_haptic_title">Haptic Feedback</string>

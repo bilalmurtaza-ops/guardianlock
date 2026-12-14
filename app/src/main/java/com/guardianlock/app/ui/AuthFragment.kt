@@ -98,11 +98,22 @@ class AuthFragment : Fragment() {
         stylePill(b.authPinLength6, selected = selectedNewPinLength == 6)
     }
 
+    private fun relockOptionViews(b: FragmentAuthBinding): List<Pair<RelockPolicy, TextView>> = listOf(
+        RelockPolicy.IMMEDIATE to b.relockImmediate,
+        RelockPolicy.GRACE_10_SECONDS to b.relock10s,
+        RelockPolicy.GRACE_15_SECONDS to b.relock15s,
+        RelockPolicy.GRACE_30_SECONDS to b.relock30s,
+        RelockPolicy.GRACE_60_SECONDS to b.relock60s,
+        RelockPolicy.GRACE_5_MINUTES to b.relock5m,
+        RelockPolicy.GRACE_15_MINUTES to b.relock15m,
+        RelockPolicy.ON_SCREEN_OFF_ONLY to b.relockScreenOff,
+    )
+
     private fun setupRelockPolicyPills() {
-        binding.relockImmediate.setOnClickListener { updateRelockPolicy(RelockPolicy.IMMEDIATE) }
-        binding.relock15s.setOnClickListener { updateRelockPolicy(RelockPolicy.GRACE_15_SECONDS) }
-        binding.relock60s.setOnClickListener { updateRelockPolicy(RelockPolicy.GRACE_60_SECONDS) }
-        binding.relockScreenOff.setOnClickListener { updateRelockPolicy(RelockPolicy.ON_SCREEN_OFF_ONLY) }
+        val b = _binding ?: return
+        for ((policy, view) in relockOptionViews(b)) {
+            view.setOnClickListener { updateRelockPolicy(policy) }
+        }
         renderRelockPolicyPills()
     }
 
@@ -114,14 +125,32 @@ class AuthFragment : Fragment() {
     private fun renderRelockPolicyPills() {
         val b = _binding ?: return
         val active = prefManager.relockPolicy
-        stylePill(b.relockImmediate, selected = active == RelockPolicy.IMMEDIATE)
-        stylePill(b.relock15s, selected = active == RelockPolicy.GRACE_15_SECONDS)
-        stylePill(b.relock60s, selected = active == RelockPolicy.GRACE_60_SECONDS)
-        stylePill(b.relockScreenOff, selected = active == RelockPolicy.ON_SCREEN_OFF_ONLY)
+        for ((policy, view) in relockOptionViews(b)) {
+            stylePill(view, selected = active == policy)
+        }
+        b.relockPolicySummary.text = formatRelockSummary(active)
+    }
+
+    private fun formatRelockSummary(policy: RelockPolicy): String = when (policy) {
+        RelockPolicy.IMMEDIATE -> getString(R.string.auth_relock_summary_immediate)
+        RelockPolicy.ON_SCREEN_OFF_ONLY -> getString(R.string.auth_relock_summary_screen_off)
+        RelockPolicy.GRACE_10_SECONDS ->
+            getString(R.string.auth_relock_summary_timed, getString(R.string.auth_relock_duration_10s))
+        RelockPolicy.GRACE_15_SECONDS ->
+            getString(R.string.auth_relock_summary_timed, getString(R.string.auth_relock_duration_15s))
+        RelockPolicy.GRACE_30_SECONDS ->
+            getString(R.string.auth_relock_summary_timed, getString(R.string.auth_relock_duration_30s))
+        RelockPolicy.GRACE_60_SECONDS ->
+            getString(R.string.auth_relock_summary_timed, getString(R.string.auth_relock_duration_1m))
+        RelockPolicy.GRACE_5_MINUTES ->
+            getString(R.string.auth_relock_summary_timed, getString(R.string.auth_relock_duration_5m))
+        RelockPolicy.GRACE_15_MINUTES ->
+            getString(R.string.auth_relock_summary_timed, getString(R.string.auth_relock_duration_15m))
     }
 
     private fun stylePill(view: TextView, selected: Boolean) {
         val ctx = context ?: return
+        view.isSelected = selected
         if (selected) {
             view.setBackgroundResource(R.drawable.bg_permission_button)
             view.setTextColor(ctx.getColor(R.color.text_primary))

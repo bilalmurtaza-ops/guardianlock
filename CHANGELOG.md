@@ -13,11 +13,14 @@ All notable changes to **GuardianLock** are documented in this file.
 - **Hardened `AuthFragment` inputs:** Added `importantForAutofill="no"`, `flagNoPersonalizedLearning`, and input clearing on `onStop()`.
 - **Configurable 4 or 6-digit PIN + Weak-PIN advisory (`PinValidator`)** and transparent 120k → 210k PBKDF2 iteration upgrade on verification.
 
-### Reliability & Multi-OEM Support
+### Reliability, Focus-Shift Precision & Multi-OEM Support
+- **Window-Geometry & PiP-Aware Snapshot Builder (`WindowSnapshotBuilder`):** Excludes Picture-in-Picture windows from triggering full-screen locks over other apps (re-locking smoothly when expanded), skips `TYPE_INPUT_METHOD` and `TYPE_SPLIT_SCREEN_DIVIDER`, keeps active `TYPE_SYSTEM` sheets (Notification Shade, Direct Reply, Quick Settings, Volume Panel) and unlocked floating sheets transparent, while enforcing strict anti-bypass protection on locked apps in Pop-up View, Freeform, and Split Screen.
+- **Dynamic OS-Role Resolution (`SystemRoleResolver`):** Automatically resolves active Launchers, enabled IMEs, Voice Assistants (Gemini, Bixby, Perplexity, etc.), Autofill providers (Google Password Manager, Samsung Pass, Bitwarden, etc.), and Default Dialer without brittle package hardcoding across both `LockAccessibilityService` and `AppLockService`.
+- **Urgent Yield & Recents / Stale-Class Hardening (`ForegroundSessionEngine`):** Incoming call and alarm alerts (`URGENT_SYSTEM_YIELD`) immediately dismiss active lock overlays without unlocking protected apps; Recents / Overview locks reliably in Instant mode (`120ms` anti-flicker); leaving dual-mode hosts (Google App, Assistant, Autofill, Dialer) clears cached class names to eliminate Circle-to-Search race false-locks.
 - **Automatic `UsageStatsManager` fallback in `AppLockService`:** Keeps locked apps protected if `LockAccessibilityService` is stopped and updates the ongoing notification dynamically.
 - **Fixed `LockScreenActivity` null-extra crash** (`UninitializedPropertyAccessException` in `onDestroy()`), `UsageStats` backward-clock deadlock, `BootReceiver` async `goAsync()` + `ACTION_MY_PACKAGE_REPLACED` recovery, and uninstalled-package cleanup.
-- **Multi-OEM & dynamic IME support in `PackageClassifier`:** Resolves enabled keyboards dynamically via `InputMethodManager`, narrows `"android"` matching to exact match, and handles overlays across Pixel/AOSP, One UI, HyperOS, OxygenOS, and Nothing OS.
-- **Configurable Auto-Relock Timing (`RelockPolicy`):** Instant, 15s, 1m, or Screen-Off-Only (screen off always re-locks immediately).
+- **Multi-OEM & dynamic IME support in `PackageClassifier`:** Narrows `"android"` matching to exact match, expands Credential Manager / BiometricPrompt / Photo Picker / Document Picker / Gemini recognition, and handles overlays across Pixel/AOSP, One UI, HyperOS, OxygenOS, and Nothing OS.
+- **Expanded Auto-Relock Timing (`RelockPolicy` & 2×4 glass grid UI):** Instant, 10s, 15s, 30s, 1m, 5m, 15m, or Screen-Off-Only (screen off always re-locks immediately).
 
 ### UI, Accessibility & Engineering Tooling
 - Migrated all screens to **ViewBinding**, added **API 33+ Predictive Back** (`OnBackInvokedCallback`) and hardware keyboard support on `LockOverlayController` / `LockScreenActivity`, and added an **Android 13–17 monochrome adaptive icon**.

@@ -8,15 +8,15 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.graphics.Rect
 import android.os.Build
 import android.os.PowerManager
 import android.os.SystemClock
+import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
-import android.view.inputmethod.InputMethodManager
 import androidx.core.content.ContextCompat
 import com.guardianlock.app.data.AppMetadataCache
 import com.guardianlock.app.data.PreferenceManager
@@ -53,17 +53,13 @@ class LockAccessibilityService : AccessibilityService() {
     }
 
     private lateinit var prefManager: PreferenceManager
-
-    @Volatile
-    private var launcherPackages: Set<String> = emptySet()
-
-    @Volatile
-    private var imePackages: Set<String> = emptySet()
+    private lateinit var roleResolver: CachedSystemRoleResolver
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private lateinit var overlayController: LockOverlayController
     private val sessionEngine = ForegroundSessionEngine()
 
+    private var windowManager: WindowManager? = null
     private var powerManager: PowerManager? = null
     private var keyguardManager: KeyguardManager? = null
     private var pollingJob: Job? = null
@@ -117,8 +113,9 @@ class LockAccessibilityService : AccessibilityService() {
 
     private val packageReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            launcherPackages = resolveLauncherPackages()
-            imePackages = resolveImePackages()
+            if (::roleResolver.isInitialized) {
+                roleResolver.invalidate()
+            }
             val pkg = intent?.data?.schemeSpecificPart ?: return
             when (intent.action) {
                 Intent.ACTION_PACKAGE_REMOVED -> {
@@ -143,8 +140,8 @@ class LockAccessibilityService : AccessibilityService() {
         _isRunningFlow.value = true
 
         prefManager = PreferenceManager.getInstance(this)
-        launcherPackages = resolveLauncherPackages()
-        imePackages = resolveImePackages()
+        roleResolver = CachedSystemRoleResolver(this)
+        windowManager = getSystemService(WindowManager::class.java)
         powerManager = getSystemService(PowerManager::class.java)
         keyguardManager = getSystemService(KeyguardManager::class.java)
         UnlockTracker.isScreenOn = powerManager?.isInteractive ?: true
@@ -254,16 +251,8 @@ class LockAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun resolveLauncherPackages(): Set<String> {
-        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
-        return packageManager.queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY)
-            .mapTo(HashSet()) { it.activityInfo.packageName }
-    }
-
-    private fun resolveImePackages(): Set<String> {
-        val imm = getSystemService(InputMethodManager::class.java) ?: return emptySet()
-        return imm.enabledInputMethodList.mapNotNullTo(HashSet()) { it.packageName }
-    }
+    private fun currentRolePackages(nowMs: Long = SystemClock.elapsedRealtime()): SystemRolePackages =
+        if (::roleResolver.isInitialized) roleResolver.get(nowMs) else SystemRolePackages.EMPTY
 
     // ── Accessibility event path ─────────────────────────────────────────
 
@@ -276,7 +265,8 @@ class LockAccessibilityService : AccessibilityService() {
         if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             val pkg = event.packageName?.toString() ?: return
             val cls = event.className?.toString()
-            val snapshot = inspectWindows()
+            val roles = currentRolePackages(nowMs)
+            val snapshot = inspectWindows(roles)
             val action = sessionEngine.onWindowStateChanged(
                 packageName = pkg,
                 className = cls,
@@ -285,11 +275,13 @@ class LockAccessibilityService : AccessibilityService() {
                 hasActiveTransientOverlay = snapshot.hasActiveTransientOverlay,
                 nowMs = nowMs,
                 selfPackage = this.packageName,
-                launcherPackages = launcherPackages,
+                launcherPackages = roles.launchers,
                 lockedApps = prefManager.getLockedApps(),
                 currentlyShowingOverlayPackage = currentActiveLockPackage(),
-                imePackages = imePackages,
+                imePackages = roles.imes,
                 relockPolicy = prefManager.relockPolicy,
+                rolePackages = roles,
+                pipAppPackages = snapshot.pipAppPackages,
             )
             executeAction(action)
         } else if (event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
@@ -299,92 +291,109 @@ class LockAccessibilityService : AccessibilityService() {
 
     override fun onInterrupt() {}
 
-    // ── Window inspection (handles Split Screen, Pop-up View, Overlays) ──
+    // ── Window inspection (handles Split Screen, PiP, Floating & System Overlays) ──
 
-    private data class WindowSnapshot(
-        val visibleAppPackages: Set<String>,
-        val activeAppPackage: String?,
-        val overlayPackages: Set<String>,
-        val hasActiveTransientOverlay: Boolean,
-    )
-
-    private fun inspectWindows(): WindowSnapshot {
+    private fun inspectWindows(roles: SystemRolePackages): WindowSnapshotBuilder.WindowSnapshot {
         val lockedApps = prefManager.getLockedApps()
-        val rawWindows = ArrayList<Triple<String, Int, Boolean>>()
-        val overlays = HashSet<String>()
-        var activeApp: String? = null
-
         val windowList = try {
             windows
         } catch (_: Exception) {
             null
         }
 
-        if (!windowList.isNullOrEmpty()) {
-            for (win in windowList) {
-                var root: AccessibilityNodeInfo? = null
-                val pkg = try {
-                    root = win.root
-                    root?.packageName?.toString()
-                } catch (_: Exception) {
-                    null
-                } finally {
-                    recycleCompat(root)
-                } ?: continue
-
-                if (pkg == this.packageName) continue
-                val isAppWin = win.type == AccessibilityWindowInfo.TYPE_APPLICATION
-                val isActive = win.isActive || win.isFocused
-                rawWindows.add(Triple(pkg, win.type, isActive))
-                if (!isAppWin) {
-                    overlays.add(pkg)
-                }
-            }
-        }
-
-        val visibleApps = LinkedHashSet<String>()
-        var hasTransientOverlay = false
-        val appWindowCount = rawWindows.count { it.second == AccessibilityWindowInfo.TYPE_APPLICATION }
-
-        for ((pkg, winType, isActive) in rawWindows) {
-            val isOverlayWin = winType != AccessibilityWindowInfo.TYPE_APPLICATION
-            val knownClass = sessionEngine.getLastActivityClass(pkg)
-            val isTransient = PackageClassifier.isTransientOverlayPackage(
-                packageName = pkg,
-                className = knownClass,
-                lockedApps = lockedApps,
-                isOverlayWindow = isOverlayWin,
-                underlyingAppStillVisible = appWindowCount > 1,
+        if (windowList.isNullOrEmpty()) {
+            return WindowSnapshotBuilder.WindowSnapshot(
+                visibleAppPackages = emptySet(),
+                activeAppPackage = null,
+                overlayPackages = emptySet(),
+                pipAppPackages = emptySet(),
+                hasActiveTransientOverlay = false,
+                hasUrgentSystemYield = false,
             )
-            if (isTransient) {
-                hasTransientOverlay = true
-                continue
-            }
-
-            if (winType == AccessibilityWindowInfo.TYPE_APPLICATION &&
-                !PackageClassifier.isAlwaysIgnoredSystemOrTransient(pkg, lockedApps, imePackages)
-            ) {
-                visibleApps.add(pkg)
-                if (isActive) {
-                    activeApp = pkg
-                }
-            }
         }
 
-        return WindowSnapshot(
-            visibleAppPackages = visibleApps,
-            activeAppPackage = activeApp,
-            overlayPackages = overlays,
-            hasActiveTransientOverlay = hasTransientOverlay,
+        val screenArea = resolveScreenAreaPx()
+        val rect = Rect()
+        val descriptors = ArrayList<WindowSnapshotBuilder.WindowDescriptor>(windowList.size)
+
+        for (win in windowList) {
+            var root: AccessibilityNodeInfo? = null
+            val pkg = try {
+                root = win.root
+                root?.packageName?.toString()
+            } catch (_: Exception) {
+                null
+            } finally {
+                recycleCompat(root)
+            } ?: continue
+
+            try {
+                win.getBoundsInScreen(rect)
+            } catch (_: Exception) {
+                rect.setEmpty()
+            }
+            val areaRatio = if (rect.isEmpty) {
+                1f
+            } else {
+                val w = rect.width().coerceAtLeast(0).toFloat()
+                val h = rect.height().coerceAtLeast(0).toFloat()
+                ((w * h) / screenArea).coerceIn(0f, 1f)
+            }
+
+            descriptors.add(
+                WindowSnapshotBuilder.WindowDescriptor(
+                    packageName = pkg,
+                    type = mapWindowType(win.type),
+                    isActive = win.isActive,
+                    isFocused = win.isFocused,
+                    isInPip = win.isInPictureInPictureMode,
+                    boundsAreaRatio = areaRatio,
+                    layer = win.layer,
+                ),
+            )
+        }
+
+        return WindowSnapshotBuilder.build(
+            windows = descriptors,
+            selfPackage = this.packageName,
+            lockedApps = lockedApps,
+            rolePackages = roles,
+            lastActivityClassLookup = sessionEngine::getLastActivityClass,
         )
+    }
+
+    private fun resolveScreenAreaPx(): Float {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val bounds = windowManager?.currentWindowMetrics?.bounds
+            if (bounds != null && bounds.width() > 0 && bounds.height() > 0) {
+                return (bounds.width().toFloat() * bounds.height().toFloat()).coerceAtLeast(1f)
+            }
+        }
+        val dm = resources.displayMetrics
+        return (dm.widthPixels.toFloat() * dm.heightPixels.toFloat()).coerceAtLeast(1f)
+    }
+
+    private fun mapWindowType(winType: Int): WindowSnapshotBuilder.WindowType = when (winType) {
+        AccessibilityWindowInfo.TYPE_APPLICATION -> WindowSnapshotBuilder.WindowType.APPLICATION
+        AccessibilityWindowInfo.TYPE_SYSTEM -> WindowSnapshotBuilder.WindowType.SYSTEM
+        AccessibilityWindowInfo.TYPE_INPUT_METHOD -> WindowSnapshotBuilder.WindowType.INPUT_METHOD
+        AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY ->
+            WindowSnapshotBuilder.WindowType.ACCESSIBILITY_OVERLAY
+        AccessibilityWindowInfo.TYPE_SPLIT_SCREEN_DIVIDER ->
+            WindowSnapshotBuilder.WindowType.SPLIT_SCREEN_DIVIDER
+        else -> WindowSnapshotBuilder.WindowType.OTHER
     }
 
     private fun checkVisibleWindowsNow() {
         val nowMs = SystemClock.elapsedRealtime()
-        val snapshot = inspectWindows()
+        val roles = currentRolePackages(nowMs)
+        val snapshot = inspectWindows(roles)
         val lockedApps = prefManager.getLockedApps()
 
-        if (snapshot.visibleAppPackages.isEmpty() && !snapshot.hasActiveTransientOverlay) {
+        if (!snapshot.hasUrgentSystemYield &&
+            snapshot.visibleAppPackages.isEmpty() &&
+            !snapshot.hasActiveTransientOverlay
+        ) {
             var root: AccessibilityNodeInfo? = null
             val rootPkg = try {
                 root = rootInActiveWindow
@@ -404,11 +413,13 @@ class LockAccessibilityService : AccessibilityService() {
                     hasActiveTransientOverlay = false,
                     nowMs = nowMs,
                     selfPackage = packageName,
-                    launcherPackages = launcherPackages,
+                    launcherPackages = roles.launchers,
                     lockedApps = lockedApps,
                     currentlyShowingOverlayPackage = currentActiveLockPackage(),
-                    imePackages = imePackages,
+                    imePackages = roles.imes,
                     relockPolicy = prefManager.relockPolicy,
+                    rolePackages = roles,
+                    pipAppPackages = snapshot.pipAppPackages,
                 )
                 executeAction(action)
             }
@@ -421,11 +432,13 @@ class LockAccessibilityService : AccessibilityService() {
             hasActiveTransientOverlay = snapshot.hasActiveTransientOverlay,
             nowMs = nowMs,
             selfPackage = packageName,
-            launcherPackages = launcherPackages,
+            launcherPackages = roles.launchers,
             lockedApps = lockedApps,
             currentlyShowingOverlayPackage = currentActiveLockPackage(),
-            imePackages = imePackages,
+            imePackages = roles.imes,
             relockPolicy = prefManager.relockPolicy,
+            rolePackages = roles,
+            hasUrgentSystemYield = snapshot.hasUrgentSystemYield,
         )
         executeAction(action)
     }
@@ -465,13 +478,17 @@ class LockAccessibilityService : AccessibilityService() {
         pendingLauncherLockJob?.cancel()
         pendingLauncherLockJob = serviceScope.launch {
             delay(delayMs)
-            val snapshot = inspectWindows()
+            val nowMs = SystemClock.elapsedRealtime()
+            val roles = currentRolePackages(nowMs)
+            val snapshot = inspectWindows(roles)
             sessionEngine.onLauncherGraceExpired(
-                nowMs = SystemClock.elapsedRealtime(),
+                nowMs = nowMs,
                 visibleAppPackages = snapshot.visibleAppPackages,
                 hasActiveTransientOverlay = snapshot.hasActiveTransientOverlay,
-                launcherPackages = launcherPackages,
+                launcherPackages = roles.launchers,
                 relockPolicy = prefManager.relockPolicy,
+                rolePackages = roles,
+                activeAppPackage = snapshot.activeAppPackage,
             )
         }
     }
@@ -527,7 +544,9 @@ class LockAccessibilityService : AccessibilityService() {
                 }
 
                 withContext(Dispatchers.Main.immediate) {
-                    val snapshot = inspectWindows()
+                    val mainNowMs = SystemClock.elapsedRealtime()
+                    val roles = currentRolePackages(mainNowMs)
+                    val snapshot = inspectWindows(roles)
                     if (snapshot.hasActiveTransientOverlay) return@withContext
                     val action = sessionEngine.onWindowStateChanged(
                         packageName = pkg,
@@ -535,13 +554,15 @@ class LockAccessibilityService : AccessibilityService() {
                         isOverlayWindow = pkg in snapshot.overlayPackages,
                         visibleAppPackages = snapshot.visibleAppPackages,
                         hasActiveTransientOverlay = false,
-                        nowMs = SystemClock.elapsedRealtime(),
+                        nowMs = mainNowMs,
                         selfPackage = packageName,
-                        launcherPackages = launcherPackages,
+                        launcherPackages = roles.launchers,
                         lockedApps = prefManager.getLockedApps(),
                         currentlyShowingOverlayPackage = currentActiveLockPackage(),
-                        imePackages = imePackages,
+                        imePackages = roles.imes,
                         relockPolicy = prefManager.relockPolicy,
+                        rolePackages = roles,
+                        pipAppPackages = snapshot.pipAppPackages,
                     )
                     executeAction(action)
                 }

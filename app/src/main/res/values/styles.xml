@@ -86,4 +86,11 @@
         <item name="android:focusable">true</item>
     </style>
 
+    <!-- Compact segmented glass option for 2x4 timing grid -->
+    <style name="RelockGridOption" parent="SegmentedOption">
+        <item name="android:textSize">11.5sp</item>
+        <item name="android:maxLines">1</item>
+        <item name="android:paddingHorizontal">4dp</item>
+    </style>
+
 </resources>

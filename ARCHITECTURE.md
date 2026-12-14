@@ -10,7 +10,7 @@ GuardianLock separates Android framework integration from core security, classif
 |---|---|---|
 | `com.guardianlock.app.security` | PBKDF2 hashing, Keystore AES-GCM AEAD, lockout escalation, PIN validation, monotonic clock, session unlock store | Pure JVM (`Clock` & `AeadCipher` interfaces; Android implementations isolated) |
 | `com.guardianlock.app.data` | Encrypted Preferences DataStore, atomic `LockConfigSnapshot` state publishing, mutated icon/label `LruCache` | Jetpack DataStore + `AppMetadataCache` |
-| `com.guardianlock.app.service` | `LockAccessibilityService`, `AppLockService` fallback, `ForegroundSessionEngine`, `PackageClassifier`, `PermissionChecker` | Engine & Classifier are 100% pure JVM |
+| `com.guardianlock.app.service` | `LockAccessibilityService`, `AppLockService` fallback, `WindowSnapshotBuilder`, `ForegroundSessionEngine`, `PackageClassifier`, `SystemRoleResolver`, `PermissionChecker` | Engine, Classifier & SnapshotBuilder are 100% pure JVM |
 | `com.guardianlock.app.receiver` | `BootReceiver` (`BOOT_COMPLETED`, `QUICKBOOT_POWERON`, `MY_PACKAGE_REPLACED`), `AdminReceiver` | Android broadcast boundary (`goAsync()`) |
 | `com.guardianlock.app.ui` | ViewBinding activities/fragments, `PinSetupViewModel`, `LockOverlayController`, `PinPadController`, 120Hz custom Canvas views | ViewBinding + Android Accessibility semantics |
 
@@ -23,27 +23,30 @@ stateDiagram-v2
     [*] --> Idle
     Idle --> LockedPrompt: REGULAR_APP in lockedApps\n& !isUnlocked()
     LockedPrompt --> Unlocked: PIN verified\n(PinPadController)
-    Unlocked --> TransientOverlay: TRANSIENT_OVERLAY\n(Circle to Search / Lens / Gemini)
+    Unlocked --> TransientOverlay: TRANSIENT_OVERLAY\n(Circle to Search / Gemini /\nNotification Shade / Autofill)
     TransientOverlay --> Unlocked: Overlay dismissed\n(within 700ms settle window)
     TransientOverlay --> LockedPrompt: User jumps directly\nto DIFFERENT locked app
-    Unlocked --> LauncherGrace: LAUNCHER window\n(350ms grace starts)
+    Unlocked --> LauncherGrace: LAUNCHER (350ms) or\nRecents / Overview (120ms)
     LauncherGrace --> TransientOverlay: Nav-bar long press\nstarts Circle to Search\n(cancels grace lock!)
     LauncherGrace --> Idle: Grace expires &\napp not visible\n(apply RelockPolicy)
+    LockedPrompt --> Idle: URGENT_SYSTEM_YIELD\n(Incoming Call / Alarm)\nwithout unlocking app
     Unlocked --> Idle: ACTION_SCREEN_OFF\n(immediate lockAll())
     LockedPrompt --> Idle: Back / Home pressed\nor screen off
 ```
 
-### Multi-Window & Transient Overlay Resolution
+### Multi-Window, PiP & Transient Overlay Resolution
 
-On Android 14–17 OEM skins (such as Samsung One UI and Pixel Launcher), long-pressing the navigation bar for **Circle to Search** or **Song Search** triggers a race:
-1. The system launcher briefly emits a `TYPE_WINDOW_STATE_CHANGED` event.
-2. Google's `OmnientActivity` / `SoundSearchActivity` attaches over the screen, temporarily hiding the app underneath inside `AccessibilityService.windows`.
+On Android 14–17 OEM skins (such as Samsung One UI and Pixel Launcher), overlays, assistants, notifications, and PiP windows frequently shift focus without representing a genuine app switch:
+1. Long-pressing the navigation bar for **Circle to Search**, invoking **Gemini** (`com.google.android.apps.bard` / `RobinActivity` / `MaestroActivity`), pulling down the **Notification Shade** / **Direct Reply**, or triggering **Autofill / Credential Manager** briefly emits launcher or overlay window events that occlude the app underneath in `AccessibilityService.windows`.
+2. Entering **Picture-in-Picture** leaves the PiP app listed as a `TYPE_APPLICATION` window while another app (e.g., Chrome or Home) holds focus underneath.
 
-`ForegroundSessionEngine` handles both without flashing false locks or breaking protection:
-- **Grace deferral (`350ms`):** Launcher transitions schedule `ScheduleLauncherLock(350ms)` instead of locking immediately. If a `TRANSIENT_OVERLAY` arrives within `350ms`, the pending launcher lock is cancelled.
-- **Settle window (`700ms`):** When a transient overlay closes, transitional empty window snapshots are ignored and only an explicit switch to a *different* locked app triggers a prompt.
-- **Active lock screen protection:** A launcher flash during a transient overlay never dispatches `DismissOverlay` if a lock screen is already covering an app.
-- **Split-Screen / Pop-up View:** `LockAccessibilityService.inspectWindows()` collects all visible `TYPE_APPLICATION` windows (filtering IMEs dynamically via `InputMethodManager`), so unlocked split-screen apps remain unlocked while visible and re-lock uniformly via `retainOnlyUnlocked()` once dismissed or sent Home.
+`WindowSnapshotBuilder`, `SystemRoleResolver`, and `ForegroundSessionEngine` handle these cleanly with zero full-screen false overlays:
+- **Window geometry & PiP filtering (`WindowSnapshotBuilder`):** Excludes `isInPictureInPictureMode` windows into `pipAppPackages` (silent PiP; leaving full-screen marks the session backgrounded per `RelockPolicy`, so expanding PiP back to full-screen prompts for PIN), skips `TYPE_INPUT_METHOD` and `TYPE_SPLIT_SCREEN_DIVIDER` unconditionally, ignores passive status/navigation bars, treats active `TYPE_SYSTEM` sheets (Notification Shade, Direct Reply, Heads-Up, Quick Settings, Volume Panel) and unlocked floating overlay sheets (`boundsAreaRatio <= 0.75` layered above a fullscreen app) as transient overlays, while keeping **locked** apps in Pop-up View, Freeform, or Split Screen inside `visibleAppPackages` (anti-bypass).
+- **Dynamic OS-role resolution (`SystemRoleResolver`):** Queries active launchers (`CATEGORY_HOME`), enabled IMEs (`InputMethodManager`), active Voice Assistant / `VoiceInteractionService`, active Autofill Service (`AutofillManager` / `Settings.Secure`), and default Dialer (`TelecomManager`) on a 30s cache + package-change invalidation.
+- **Urgent Call/Alarm Yield (`URGENT_SYSTEM_YIELD`):** Incoming calls (`incallui`, `telecom`, default dialer call UI) and ringing alarm alerts immediately dismiss an active `LockOverlayController` prompt without unlocking the underlying app, and re-lock as soon as focus returns.
+- **Dual-grace launcher & Recents handling:** Explicit Recents/Overview activities use `RECENTS_LOCK_GRACE_MS` (`120ms`) and resist paused-preview cancellation while the launcher holds focus; generic launcher transitions use `LAUNCHER_LOCK_GRACE_MS` (`350ms`) so Circle-to-Search gestures cancel before locking.
+- **Dual-mode stale class eviction & settle window (`700ms`):** Leaving multi-mode hosts (Google App, Assistant, Autofill, Dialer) clears cached full-screen class names so subsequent overlays never trigger false locks from stale state, while `700ms` settling protects returning unlocked apps from empty transition frames.
+- **Configurable Auto-Relock Timing (`RelockPolicy`):** Supports 8 presets (`Instant`, `10s`, `15s`, `30s`, `1m`, `5m`, `15m`, `Screen Off`), always locking all apps immediately on `ACTION_SCREEN_OFF`.
 
 ### Fallback Resilience (`AppLockService`)
 

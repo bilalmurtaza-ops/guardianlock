@@ -91,11 +91,10 @@ class SessionUnlockStore(initialClock: Clock = DefaultJvmClock) {
         policy: RelockPolicy = RelockPolicy.IMMEDIATE,
     ) {
         if (!unlockedApps.containsKey(packageName)) return
-        when (policy) {
-            RelockPolicy.IMMEDIATE -> lock(packageName)
-            RelockPolicy.ON_SCREEN_OFF_ONLY -> Unit
-            RelockPolicy.GRACE_15_SECONDS,
-            RelockPolicy.GRACE_60_SECONDS -> backgroundedAtElapsedMs.putIfAbsent(packageName, nowElapsedMs)
+        when {
+            policy.isImmediate -> lock(packageName)
+            policy.isScreenOffOnly -> Unit
+            else -> backgroundedAtElapsedMs.putIfAbsent(packageName, nowElapsedMs)
         }
     }
 
@@ -106,21 +105,17 @@ class SessionUnlockStore(initialClock: Clock = DefaultJvmClock) {
     ): Boolean {
         if (!unlockedApps.containsKey(packageName)) return false
         val bgAt = backgroundedAtElapsedMs[packageName] ?: return true
-        return when (policy) {
-            RelockPolicy.ON_SCREEN_OFF_ONLY -> true
-            RelockPolicy.IMMEDIATE -> {
+        return when {
+            policy.isScreenOffOnly -> true
+            policy.isImmediate -> {
                 lock(packageName)
                 false
             }
-            RelockPolicy.GRACE_15_SECONDS,
-            RelockPolicy.GRACE_60_SECONDS -> {
-                if ((nowElapsedMs - bgAt) >= policy.graceMs) {
-                    lock(packageName)
-                    false
-                } else {
-                    true
-                }
+            (nowElapsedMs - bgAt) >= policy.graceMs -> {
+                lock(packageName)
+                false
             }
+            else -> true
         }
     }
 
