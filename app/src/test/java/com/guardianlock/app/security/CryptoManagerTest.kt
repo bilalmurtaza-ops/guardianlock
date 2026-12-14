@@ -1,20 +1,20 @@
 package com.guardianlock.app.security
 
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Pure-JVM tests for the PBKDF2 hashing at the heart of PIN storage — no
- * Android framework needed, so these run as plain `testDebugUnitTest`.
+ * Pure-JVM tests for PBKDF2-HMAC-SHA256 PIN derivation, constant-time
+ * verification, buffer hygiene, and legacy iteration upgrade detection.
  */
 class CryptoManagerTest {
 
-    // Low iteration count so the test suite stays fast; correctness of the
-    // algorithm doesn't depend on the iteration count used.
-    private val testIterations = 1_000
+    private val testIterations = CryptoManager.MIN_ITERATIONS
 
     @Test
     fun `correct PIN verifies successfully`() {
@@ -22,6 +22,17 @@ class CryptoManagerTest {
         val hash = CryptoManager.hashPin("1234", salt, testIterations)
 
         assertTrue(CryptoManager.verifyPin("1234", salt, hash, testIterations))
+    }
+
+    @Test
+    fun `charArray overload derives identical hash and verifies`() {
+        val salt = CryptoManager.generateSalt()
+        val expected = CryptoManager.hashPin("582914", salt, testIterations)
+        val chars = "582914".toCharArray()
+
+        val actual = CryptoManager.hashPin(chars, salt, testIterations)
+        assertArrayEquals(expected, actual)
+        assertTrue(CryptoManager.verifyPin(chars, salt, expected, testIterations))
     }
 
     @Test
@@ -51,26 +62,40 @@ class CryptoManagerTest {
 
     @Test
     fun `verification fails against a hash produced with a different iteration count`() {
-        // This is the exact scenario PreferenceManager's stored-iterations field
-        // exists to prevent from silently corrupting real PINs: hashing and
-        // verifying MUST use the same iteration count.
         val salt = CryptoManager.generateSalt()
-        val hash = CryptoManager.hashPin("1234", salt, 1_000)
+        val hash = CryptoManager.hashPin("1234", salt, CryptoManager.LEGACY_ITERATIONS)
 
-        assertFalse(CryptoManager.verifyPin("1234", salt, hash, 2_000))
+        assertFalse(CryptoManager.verifyPin("1234", salt, hash, CryptoManager.DEFAULT_ITERATIONS))
     }
 
     @Test
-    fun `verification succeeds when the correct historical iteration count is supplied`() {
+    fun `verification succeeds when the historical iteration count is supplied`() {
         val salt = CryptoManager.generateSalt()
-        val hash = CryptoManager.hashPin("1234", salt, 1_000)
+        val hash = CryptoManager.hashPin("1234", salt, CryptoManager.LEGACY_ITERATIONS)
 
-        assertTrue(CryptoManager.verifyPin("1234", salt, hash, 1_000))
+        assertTrue(CryptoManager.verifyPin("1234", salt, hash, CryptoManager.LEGACY_ITERATIONS))
     }
 
     @Test
-    fun `default iteration count meets a modern minimum bar`() {
-        // Regression guard: catches an accidental downgrade of DEFAULT_ITERATIONS.
-        assertTrue(CryptoManager.DEFAULT_ITERATIONS >= 100_000)
+    fun `hashPin enforces non-empty PIN, minimum salt, and minimum iterations`() {
+        val validSalt = CryptoManager.generateSalt()
+        val shortSalt = ByteArray(8)
+
+        assertThrows(IllegalArgumentException::class.java) {
+            CryptoManager.hashPin("", validSalt, testIterations)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            CryptoManager.hashPin("1234", shortSalt, testIterations)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            CryptoManager.hashPin("1234", validSalt, CryptoManager.MIN_ITERATIONS - 1)
+        }
+    }
+
+    @Test
+    fun `needsRehash flags legacy hashes below default iteration count`() {
+        assertTrue(CryptoManager.needsRehash(CryptoManager.LEGACY_ITERATIONS))
+        assertFalse(CryptoManager.needsRehash(CryptoManager.DEFAULT_ITERATIONS))
+        assertTrue(CryptoManager.DEFAULT_ITERATIONS >= 210_000)
     }
 }
