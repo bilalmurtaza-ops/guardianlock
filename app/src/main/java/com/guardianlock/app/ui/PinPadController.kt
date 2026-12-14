@@ -32,6 +32,7 @@ class PinPadController(
     private val lockoutGateEnabled: () -> Boolean = { true },
     private val completeDelayMs: Long = 0L,
     private val isHostAlive: () -> Boolean = { true },
+    private val onLockoutStateChanged: ((Boolean) -> Unit)? = null,
     private val onPinEntered: (String) -> Unit,
 ) {
 
@@ -123,6 +124,7 @@ class PinPadController(
         } else {
             lockoutTimer?.cancel()
             lockoutTimer = null
+            onLockoutStateChanged?.invoke(false)
             if (!isVerifying) setNumPadEnabled(true)
         }
     }
@@ -344,9 +346,11 @@ class PinPadController(
         if (bounded <= 0L) {
             hideError()
             setNumPadEnabled(true)
+            onLockoutStateChanged?.invoke(false)
             return
         }
 
+        onLockoutStateChanged?.invoke(true)
         lockoutTimer = object : CountDownTimer(bounded, 1000L) {
             override fun onTick(millisUntilFinished: Long) {
                 val totalSecs = (millisUntilFinished / 1000L).toInt() + 1
@@ -361,6 +365,7 @@ class PinPadController(
             override fun onFinish() {
                 hideError()
                 setNumPadEnabled(true)
+                onLockoutStateChanged?.invoke(false)
             }
         }.start()
     }

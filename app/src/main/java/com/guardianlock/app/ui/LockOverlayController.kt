@@ -1,5 +1,6 @@
 package com.guardianlock.app.ui
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.PixelFormat
 import android.os.Build
@@ -21,6 +22,7 @@ import androidx.core.view.WindowInsetsCompat
 import com.guardianlock.app.R
 import com.guardianlock.app.data.AppMetadataCache
 import com.guardianlock.app.data.PreferenceManager
+import com.guardianlock.app.security.BiometricAuthHelper
 import com.guardianlock.app.security.UnlockTracker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -41,6 +43,7 @@ class LockOverlayController(
     private val scope: CoroutineScope,
     private val prefManager: PreferenceManager,
     private val onBackPressed: () -> Unit,
+    private val onBiometricRequested: ((String) -> Unit)? = null,
 ) {
 
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)
@@ -108,6 +111,7 @@ class LockOverlayController(
     private var lockRootScroll: View? = null
     private var appIconView: ImageView? = null
     private var appNameText: TextView? = null
+    private var biometricButton: View? = null
     private var welcomeOverlay: WelcomeAnimationView? = null
     private var pinPad: PinPadController? = null
 
@@ -178,6 +182,7 @@ class LockOverlayController(
         pinPad?.setPinLength(prefManager.pinLength)
         pinPad?.resetForNewEntry()
         pinPad?.resumeLockoutCountdownIfNeeded()
+        updateBiometricButtonVisibility()
         bindAppInfo(packageName)
 
         if (!isAttached) {
@@ -225,9 +230,11 @@ class LockOverlayController(
         lockRootScroll = null
         appIconView = null
         appNameText = null
+        biometricButton = null
         container = null
     }
 
+    @SuppressLint("ClickableViewAccessibility")
     private fun ensureInflated() {
         if (container != null) return
 
@@ -278,16 +285,38 @@ class LockOverlayController(
             prefManager = prefManager,
             completeDelayMs = 0L,
             isHostAlive = { isAttached },
+            onLockoutStateChanged = { lockedOut -> updateBiometricButtonVisibility(lockedOut) },
             onPinEntered = { pin -> pinPad?.verifyStoredPin(pin, onSuccess = ::handleUnlockSuccess) },
         )
         controller.setupNumPad()
+
+        val bioBtn = lockView.findViewById<View>(R.id.btnBiometric)
+        bioBtn.setOnClickListener {
+            currentLockedPackage?.let { onBiometricRequested?.invoke(it) }
+        }
+        bioBtn.setOnTouchListener(
+            ElasticTouchListener(
+                onDown = { if (prefManager.isHapticFeedbackEnabled) HapticEngine.keyTap(themedContext) },
+            ),
+        )
 
         container = rootContainer
         lockRootScroll = lockView
         appIconView = lockView.findViewById(R.id.appIconView)
         appNameText = lockView.findViewById(R.id.appNameText)
+        biometricButton = bioBtn
         welcomeOverlay = overlay
         pinPad = controller
+    }
+
+    private fun updateBiometricButtonVisibility(
+        lockedOut: Boolean = prefManager.lockoutManager.isLockedOut(),
+    ) {
+        val visible = onBiometricRequested != null &&
+            !lockedOut &&
+            prefManager.isBiometricUnlockEnabled &&
+            BiometricAuthHelper.canUseBiometrics(serviceContext)
+        biometricButton?.visibility = if (visible) View.VISIBLE else View.INVISIBLE
     }
 
     private fun bindAppInfo(packageName: String) {

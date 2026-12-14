@@ -20,6 +20,7 @@ import androidx.core.content.ContextCompat
 import com.guardianlock.app.GuardianLockApp
 import com.guardianlock.app.R
 import com.guardianlock.app.data.PreferenceManager
+import com.guardianlock.app.security.BiometricAuthHelper
 import com.guardianlock.app.security.UnlockTracker
 import com.guardianlock.app.ui.LockOverlayController
 import com.guardianlock.app.ui.LockScreenActivity
@@ -90,6 +91,9 @@ class AppLockService : Service() {
                     fallbackSessionEngine.reset()
                     UnlockTracker.lockAll()
                     fallbackOverlayController?.dismiss(immediate = true)
+                    if (!LockAccessibilityService.isRunning) {
+                        LockScreenActivity.dismissActive()
+                    }
                 }
                 Intent.ACTION_SCREEN_ON,
                 Intent.ACTION_USER_PRESENT -> {
@@ -152,6 +156,10 @@ class AppLockService : Service() {
         fallbackLauncherJob?.cancel()
         fallbackOverlayController?.destroy()
         fallbackOverlayController = null
+        if (!LockAccessibilityService.isRunning) {
+            LockScreenActivity.onOverlayShieldDismissRequested = null
+            LockScreenActivity.dismissActive()
+        }
         try {
             unregisterReceiver(screenReceiver)
         } catch (_: Exception) {
@@ -280,6 +288,7 @@ class AppLockService : Service() {
             ForegroundSessionEngine.Action.None -> return
             ForegroundSessionEngine.Action.DismissOverlay -> {
                 fallbackOverlayController?.dismiss(immediate = true)
+                LockScreenActivity.dismissActive()
             }
             is ForegroundSessionEngine.Action.ShowLock -> {
                 fallbackLauncherJob?.cancel()
@@ -291,6 +300,7 @@ class AppLockService : Service() {
             }
             is ForegroundSessionEngine.Action.DismissAndScheduleLauncherLock -> {
                 fallbackOverlayController?.dismiss(immediate = true)
+                LockScreenActivity.dismissActive()
                 scheduleFallbackLauncherLock(action.delayMs)
             }
         }
@@ -314,15 +324,32 @@ class AppLockService : Service() {
     }
 
     private fun showFallbackLock(packageName: String) {
+        if (LockScreenActivity.activeLockedPackage == packageName) return
         val controller = fallbackOverlayController ?: LockOverlayController(
             serviceContext = this,
             scope = serviceScope,
             prefManager = prefManager,
             onBackPressed = { sendToHome() },
+            onBiometricRequested = { pkg -> launchFallbackLockActivity(pkg, autoBiometric = true) },
         ).also { fallbackOverlayController = it }
 
-        if (controller.show(packageName)) return
+        LockScreenActivity.onOverlayShieldDismissRequested = { handoffPkg ->
+            if (fallbackOverlayController?.currentLockedPackage == handoffPkg) {
+                fallbackOverlayController?.dismiss(immediate = true)
+            }
+        }
 
+        val useBiometric = prefManager.isBiometricUnlockEnabled &&
+            !prefManager.lockoutManager.isLockedOut() &&
+            BiometricAuthHelper.canUseBiometrics(this)
+
+        val shieldShown = controller.show(packageName)
+        if (!shieldShown || useBiometric) {
+            launchFallbackLockActivity(packageName, autoBiometric = useBiometric)
+        }
+    }
+
+    private fun launchFallbackLockActivity(packageName: String, autoBiometric: Boolean) {
         val intent = Intent(this, LockScreenActivity::class.java).apply {
             addFlags(
                 Intent.FLAG_ACTIVITY_NEW_TASK or
@@ -330,6 +357,7 @@ class AppLockService : Service() {
                     Intent.FLAG_ACTIVITY_NO_ANIMATION,
             )
             putExtra(LockScreenActivity.EXTRA_PACKAGE_NAME, packageName)
+            putExtra(LockScreenActivity.EXTRA_AUTO_BIOMETRIC, autoBiometric)
         }
         try {
             startActivity(intent)

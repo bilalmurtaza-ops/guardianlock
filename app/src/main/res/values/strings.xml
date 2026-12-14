@@ -41,6 +41,7 @@
     <string name="cd_app_shield">GuardianLock shield</string>
     <string name="cd_app_icon">Application icon</string>
     <string name="cd_delete_digit">Delete digit</string>
+    <string name="cd_unlock_biometric">Unlock with biometrics</string>
     <string name="cd_clear_search">Clear search</string>
     <string name="cd_permission_granted">Permission granted</string>
     <string name="cd_pin_dots_progress">%1$d of %2$d PIN digits entered</string>
@@ -60,6 +61,12 @@
     <string name="storage_reset_notice">Security storage was re-initialized after a device keystore reset. Please set a new PIN and re-select apps.</string>
     <string name="lock_screen_subtitle">Enter PIN to unlock</string>
     <string name="pin_hint_masked">••••</string>
+    <string name="biometric_prompt_title_app">Unlock %1$s</string>
+    <string name="biometric_prompt_title_guardian">Unlock GuardianLock</string>
+    <string name="biometric_prompt_subtitle">Verify with biometrics or use your PIN</string>
+    <string name="biometric_prompt_negative">Use PIN</string>
+    <string name="biometric_err_lockout">Biometrics temporarily locked. Use your PIN</string>
+    <string name="biometric_err_generic">Biometric unavailable. Use your PIN</string>
 
     <!-- Lockout & Verification Errors -->
     <plurals name="pin_wrong_attempts_remaining">
@@ -152,6 +159,12 @@
     <string name="auth_relock_summary_immediate">Locks immediately when you open Recents, switch apps, or go Home. Always locks when screen turns off.</string>
     <string name="auth_relock_summary_timed">Stays unlocked for %1$s after leaving an app. Always locks when screen turns off.</string>
     <string name="auth_relock_summary_screen_off">Stays unlocked while switching apps until your screen turns off.</string>
+    <string name="auth_biometric_title">Biometric Unlock</string>
+    <string name="auth_biometric_desc_available">Unlock protected apps and GuardianLock with Fingerprint or Face</string>
+    <string name="auth_biometric_desc_none_enrolled">No biometrics enrolled — tap to set up Fingerprint or Face in Settings</string>
+    <string name="auth_biometric_desc_unavailable">Biometric hardware is unavailable on this device</string>
+    <string name="auth_biometric_enable_title">Enable Biometric Unlock</string>
+    <string name="auth_biometric_enable_subtitle">Verify your biometrics to enable quick unlock</string>
     <string name="auth_wink_title">Unlock Animation</string>
     <string name="auth_wink_desc">Show wink animation on successful unlock</string>
     <string name="auth_haptic_title">Haptic Feedback</string>

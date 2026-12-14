@@ -20,6 +20,7 @@ import android.view.accessibility.AccessibilityWindowInfo
 import androidx.core.content.ContextCompat
 import com.guardianlock.app.data.AppMetadataCache
 import com.guardianlock.app.data.PreferenceManager
+import com.guardianlock.app.security.BiometricAuthHelper
 import com.guardianlock.app.security.UnlockTracker
 import com.guardianlock.app.ui.LockOverlayController
 import com.guardianlock.app.ui.LockScreenActivity
@@ -112,6 +113,7 @@ class LockAccessibilityService : AccessibilityService() {
                     if (::overlayController.isInitialized) {
                         overlayController.dismiss(immediate = true)
                     }
+                    LockScreenActivity.dismissActive()
                 }
                 Intent.ACTION_USER_PRESENT -> {
                     UnlockTracker.isScreenOn = true
@@ -176,8 +178,16 @@ class LockAccessibilityService : AccessibilityService() {
             scope = serviceScope,
             prefManager = prefManager,
             onBackPressed = { performGlobalAction(GLOBAL_ACTION_HOME) },
+            onBiometricRequested = { pkg -> launchLockScreenActivity(pkg, autoBiometric = true) },
         )
         overlayController.prewarm()
+        LockScreenActivity.onOverlayShieldDismissRequested = { handoffPkg ->
+            if (::overlayController.isInitialized &&
+                overlayController.currentLockedPackage == handoffPkg
+            ) {
+                overlayController.dismiss(immediate = true)
+            }
+        }
 
         registerServiceReceivers()
 
@@ -225,6 +235,8 @@ class LockAccessibilityService : AccessibilityService() {
         postUnlockRecheckJob = null
         sessionEngine.reset()
         unregisterServiceReceivers()
+        LockScreenActivity.onOverlayShieldDismissRequested = null
+        LockScreenActivity.dismissActive()
         if (::overlayController.isInitialized) {
             overlayController.destroy()
         }
@@ -535,6 +547,7 @@ class LockAccessibilityService : AccessibilityService() {
             ForegroundSessionEngine.Action.None -> return
             ForegroundSessionEngine.Action.DismissOverlay -> {
                 overlayController.dismiss(immediate = true)
+                LockScreenActivity.dismissActive()
             }
             is ForegroundSessionEngine.Action.ShowLock -> {
                 pendingLauncherLockJob?.cancel()
@@ -546,6 +559,7 @@ class LockAccessibilityService : AccessibilityService() {
             }
             is ForegroundSessionEngine.Action.DismissAndScheduleLauncherLock -> {
                 overlayController.dismiss(immediate = true)
+                LockScreenActivity.dismissActive()
                 scheduleLauncherLock(action.delayMs)
             }
         }
@@ -656,8 +670,18 @@ class LockAccessibilityService : AccessibilityService() {
     }
 
     private fun showLockForPackage(packageName: String) {
-        if (overlayController.show(packageName)) return
+        if (LockScreenActivity.activeLockedPackage == packageName) return
+        val useBiometric = prefManager.isBiometricUnlockEnabled &&
+            !prefManager.lockoutManager.isLockedOut() &&
+            BiometricAuthHelper.canUseBiometrics(this)
 
+        val shieldShown = overlayController.show(packageName)
+        if (!shieldShown || useBiometric) {
+            launchLockScreenActivity(packageName, autoBiometric = useBiometric)
+        }
+    }
+
+    private fun launchLockScreenActivity(packageName: String, autoBiometric: Boolean) {
         val intent = Intent(this, LockScreenActivity::class.java).apply {
             addFlags(
                 Intent.FLAG_ACTIVITY_NEW_TASK or
@@ -665,6 +689,7 @@ class LockAccessibilityService : AccessibilityService() {
                     Intent.FLAG_ACTIVITY_NO_ANIMATION,
             )
             putExtra(LockScreenActivity.EXTRA_PACKAGE_NAME, packageName)
+            putExtra(LockScreenActivity.EXTRA_AUTO_BIOMETRIC, autoBiometric)
         }
         try {
             startActivity(intent)

@@ -145,10 +145,19 @@
             <TextView android:id="@+id/btn8" style="@style/NumPadButton" android:text="@string/pin_dot_8" />
             <TextView android:id="@+id/btn9" style="@style/NumPadButton" android:text="@string/pin_dot_9" />
 
-            <Space
+            <ImageView
+                android:id="@+id/btnBiometric"
                 android:layout_width="76dp"
                 android:layout_height="76dp"
-                android:layout_margin="7dp" />
+                android:layout_margin="7dp"
+                android:background="@drawable/bg_numpad_button"
+                android:clickable="true"
+                android:contentDescription="@string/cd_unlock_biometric"
+                android:focusable="true"
+                android:padding="22dp"
+                android:scaleType="centerInside"
+                android:src="@drawable/ic_biometric"
+                android:visibility="invisible" />
 
             <TextView android:id="@+id/btn0" style="@style/NumPadButton" android:text="@string/pin_dot_0" />
 

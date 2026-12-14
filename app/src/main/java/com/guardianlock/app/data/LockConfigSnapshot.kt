@@ -45,5 +45,6 @@ data class LockConfigSnapshot(
     val relockPolicy: RelockPolicy = RelockPolicy.IMMEDIATE,
     val isWinkAnimationEnabled: Boolean = true,
     val isHapticFeedbackEnabled: Boolean = true,
+    val isBiometricUnlockEnabled: Boolean = false,
     val storageWasReset: Boolean = false,
 )

@@ -92,6 +92,10 @@ class PreferenceManager private constructor(context: Context) {
         get() = store.currentSnapshot.isHapticFeedbackEnabled
         set(value) = store.setHapticFeedbackEnabled(value)
 
+    var isBiometricUnlockEnabled: Boolean
+        get() = store.currentSnapshot.isBiometricUnlockEnabled
+        set(value) = store.setBiometricUnlockEnabled(value)
+
     suspend fun savePin(pin: String) {
         store.savePin(pin)
     }

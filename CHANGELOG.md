@@ -11,7 +11,7 @@ All notable changes to **GuardianLock** are documented in this file.
 - **Fixed Split-Screen & transient-overlay bypasses in `ForegroundSessionEngine`:** Pressing Home from Split Screen now re-locks every previously unlocked app, and transient-overlay launcher flashes never dismiss an active lock screen.
 - **Eliminated `Bundle` PIN serialization:** Moved setup PIN state into `PinSetupViewModel` using zeroed `CharArray` buffers; added `CharArray` overloads and zeroing in `CryptoManager`.
 - **Hardened `AuthFragment` inputs:** Added `importantForAutofill="no"`, `flagNoPersonalizedLearning`, and input clearing on `onStop()`.
-- **Configurable 4 or 6-digit PIN + Weak-PIN advisory (`PinValidator`)** and transparent 120k → 210k PBKDF2 iteration upgrade on verification.
+- **Configurable 4 or 6-digit PIN + Weak-PIN advisory (`PinValidator`)**, **Opt-in Native Biometric Unlock (`BiometricAuthHelper` via `androidx.biometric:1.4.0` supporting Fingerprint & Face across OEMs while excluding `DEVICE_CREDENTIAL` and pausing during PIN lockouts)**, and transparent 120k → 210k PBKDF2 iteration upgrade on verification.
 
 ### Reliability, Focus-Shift Precision & Multi-OEM Support
 - **Window-Geometry & PiP-Aware Snapshot Builder (`WindowSnapshotBuilder`):** Excludes Picture-in-Picture windows from triggering full-screen locks over other apps (re-locking smoothly when expanded), skips `TYPE_INPUT_METHOD` and `TYPE_SPLIT_SCREEN_DIVIDER`, keeps active `TYPE_SYSTEM` sheets (Notification Shade, Direct Reply, Quick Settings, Volume Panel) and unlocked floating sheets transparent, while enforcing strict anti-bypass protection on locked apps in Pop-up View, Freeform, and Split Screen.

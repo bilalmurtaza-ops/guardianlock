@@ -5,7 +5,7 @@
 [![API](https://img.shields.io/badge/API-26%2B%20(Target%2037)-brightgreen.svg)](https://developer.android.com/about/versions)
 [![Kotlin](https://img.shields.io/badge/Kotlin-AGP%209.1%20Built--in-7F52FF.svg)](https://kotlinlang.org)
 
-**GuardianLock** is a hardened, privacy-first native Android app-locker engineered for **Android 8.0 through Android 17 (API 26–37)**. It protects user-selected apps behind a 4- or 6-digit PIN using hardware-backed cryptography, frame-1 `TYPE_APPLICATION_OVERLAY` locking, multi-window and transient-overlay race immunity, and tamper-resistant cooldowns.
+**GuardianLock** is a hardened, privacy-first native Android app-locker engineered for **Android 8.0 through Android 17 (API 26–37)**. It protects user-selected apps behind a 4- or 6-digit PIN (plus opt-in Android native **Biometric Unlock** for Fingerprint, Face, and all system-enrolled biometrics), frame-1 `TYPE_APPLICATION_OVERLAY` locking, multi-window and transient-overlay race immunity, and tamper-resistant cooldowns.
 
 > **Why GuardianLock exists:** Most open-source Android app-lockers rely on deprecated `EncryptedSharedPreferences`, poll `UsageStatsManager` on the main thread, break during **Circle to Search / Song Search / Split Screen**, or allow trivial lockout bypasses via the device clock or Recents. GuardianLock solves these at the state-machine and storage levels with pure-JVM testability.
 

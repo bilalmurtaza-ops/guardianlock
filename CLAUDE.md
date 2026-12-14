@@ -4,7 +4,7 @@ This file provides guidance to AI coding assistants working with this repository
 
 ## What this is
 
-GuardianLock — a native Android app-locker (PIN-only, Kotlin + Views/ViewBinding + Jetpack DataStore + `AndroidKeyStore` AES-256-GCM + `kotlinx-coroutines-android`). Detects foreground app switches via `AccessibilityService` with automatic `AppLockService` `UsageStatsManager` fallback, renders an instant `TYPE_APPLICATION_OVERLAY` PIN prompt (with `LockScreenActivity` fallback), and resists uninstallation via Device Admin.
+GuardianLock — a native Android app-locker (4/6-digit PIN + opt-in native `androidx.biometric` Fingerprint/Face unlock, Kotlin + Views/ViewBinding + Jetpack DataStore + `AndroidKeyStore` AES-256-GCM + `kotlinx-coroutines-android`). Detects foreground app switches via `AccessibilityService` with automatic `AppLockService` `UsageStatsManager` fallback, renders an instant `TYPE_APPLICATION_OVERLAY` PIN prompt (with seamless `LockScreenActivity` handoff for `BiometricPrompt`), and resists uninstallation via Device Admin.
 
 - Package / applicationId / namespace: `com.guardianlock.app`
 - `minSdk 26`, `targetSdk`/`compileSdk 37` (Android 17), Java/Kotlin target 17, AGP `9.1.1` (Built-in Kotlin), Gradle `9.3.1`, Version Catalog (`gradle/libs.versions.toml`).
@@ -50,4 +50,4 @@ CI enforces four strict gates (zero `continue-on-error`):
 - Dark theme is forced app-wide (`AppCompatDelegate.MODE_NIGHT_YES`).
 - Never apply `org.jetbrains.kotlin.android` (AGP 9.1.1 Built-in Kotlin is active).
 - Never serialize plaintext PINs into `Bundle` state or run PBKDF2/DataStore I/O on the main thread during startup.
-- Biometrics remain intentionally excluded (see `SECURITY.md`).
+- Note on biometrics: Opt-in native `BiometricAuthHelper` (`BIOMETRIC_STRONG or BIOMETRIC_WEAK`, excluding `DEVICE_CREDENTIAL`) is supported in `LockScreenActivity` and `PinSetupActivity`, while remaining gated by `LockoutManager` (see `SECURITY.md`).

@@ -49,11 +49,14 @@ GuardianLock is engineered to apply defense-in-depth within the Android user-spa
 
 ---
 
-## 5. Why GuardianLock Is Strictly PIN-Only
+## 5. Opt-In Native Biometric Unlock & PIN Root Credential
 
-Biometric authentication (`BiometricPrompt`) is intentionally excluded:
-1. **Coercion resistance:** Device biometrics (fingerprint/face) can often be triggered while sleeping or under physical coercion without revealing knowledge.
-2. **Independent secret domain:** GuardianLock protects specific apps even when a device owner shares their phone unlocked (or someone knows the device lockscreen). Separating app-lock authentication from device-enrolled biometrics prevents adding a second fingerprint in system Settings from silently unlocking GuardianLock.
+GuardianLock integrates Android's platform **`androidx.biometric:biometric`** (`BiometricManager` + `BiometricPrompt`) as an **opt-in** convenience unlock alongside GuardianLock's independent PIN:
+
+1. **All device biometrics supported across OEMs:** Uses `BIOMETRIC_STRONG or BIOMETRIC_WEAK`, enabling Fingerprint, 3D Face, Iris, and OEM Class-2 Face Unlock consistently across Samsung One UI, Pixel, Xiaomi/HyperOS, and OnePlus/OxygenOS on Android 8–17.
+2. **Independent PIN fallback (`DEVICE_CREDENTIAL` excluded):** GuardianLock intentionally excludes `Authenticators.DEVICE_CREDENTIAL` so the Android screen lock / pattern / OS PIN never unlocks GuardianLock. Tapping `"Use PIN"` always drops back to GuardianLock's own 4- or 6-digit PIN.
+3. **Enrollment verification & PIN-change gate:** Enabling Biometric Unlock in the **Auth** tab requires a live biometric confirmation prompt first, and changing the GuardianLock PIN always requires entering the current GuardianLock PIN.
+4. **Lockout isolation:** During an active PIN brute-force cooldown (`LockoutManager`), biometric unlock is automatically paused so attackers cannot bypass rate-limiting cooldowns.
 
 ---
 

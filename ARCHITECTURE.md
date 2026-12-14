@@ -8,7 +8,7 @@ GuardianLock separates Android framework integration from core security, classif
 
 | Package | Responsibility | Framework Coupling |
 |---|---|---|
-| `com.guardianlock.app.security` | PBKDF2 hashing, Keystore AES-GCM AEAD, lockout escalation, PIN validation, monotonic clock, session unlock store | Pure JVM (`Clock` & `AeadCipher` interfaces; Android implementations isolated) |
+| `com.guardianlock.app.security` | PBKDF2 hashing, Keystore AES-GCM AEAD, Jetpack `BiometricAuthHelper`, lockout escalation, PIN validation, monotonic clock, session unlock store | Pure JVM (`Clock` & `AeadCipher` interfaces; Android implementations isolated) |
 | `com.guardianlock.app.data` | Encrypted Preferences DataStore, atomic `LockConfigSnapshot` state publishing, mutated icon/label `LruCache` | Jetpack DataStore + `AppMetadataCache` |
 | `com.guardianlock.app.service` | `LockAccessibilityService`, `AppLockService` fallback, `WindowSnapshotBuilder`, `ForegroundSessionEngine`, `PackageClassifier`, `SystemRoleResolver`, `PermissionChecker` | Engine, Classifier & SnapshotBuilder are 100% pure JVM |
 | `com.guardianlock.app.receiver` | `BootReceiver` (`BOOT_COMPLETED`, `QUICKBOOT_POWERON`, `MY_PACKAGE_REPLACED`), `AdminReceiver` | Android broadcast boundary (`goAsync()`) |

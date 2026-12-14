@@ -51,6 +51,7 @@ class SecureConfigStore(
         private val KEY_RELOCK_POLICY = stringPreferencesKey("relock_policy")
         private val KEY_WINK_ANIMATION = stringPreferencesKey("wink_animation_enabled")
         private val KEY_HAPTIC_FEEDBACK = stringPreferencesKey("haptic_feedback_enabled")
+        private val KEY_BIOMETRIC_UNLOCK = stringPreferencesKey("biometric_unlock_enabled")
 
         private val AAD_SETUP_COMPLETE = (AAD_PREFIX + KEY_SETUP_COMPLETE.name).toByteArray(Charsets.UTF_8)
         private val AAD_PIN_MATERIAL = (AAD_PREFIX + KEY_PIN_MATERIAL.name).toByteArray(Charsets.UTF_8)
@@ -59,6 +60,7 @@ class SecureConfigStore(
         private val AAD_RELOCK_POLICY = (AAD_PREFIX + KEY_RELOCK_POLICY.name).toByteArray(Charsets.UTF_8)
         private val AAD_WINK_ANIMATION = (AAD_PREFIX + KEY_WINK_ANIMATION.name).toByteArray(Charsets.UTF_8)
         private val AAD_HAPTIC_FEEDBACK = (AAD_PREFIX + KEY_HAPTIC_FEEDBACK.name).toByteArray(Charsets.UTF_8)
+        private val AAD_BIOMETRIC_UNLOCK = (AAD_PREFIX + KEY_BIOMETRIC_UNLOCK.name).toByteArray(Charsets.UTF_8)
     }
 
     private val ioScope = CoroutineScope(SupervisorJob() + ioDispatcher)
@@ -212,6 +214,12 @@ class SecureConfigStore(
         enqueuePersist()
     }
 
+    fun setBiometricUnlockEnabled(enabled: Boolean) {
+        ensureLoadedIfPossible()
+        updateSnapshot { copy(isBiometricUnlockEnabled = enabled) }
+        enqueuePersist()
+    }
+
     fun acknowledgeStorageReset() {
         updateSnapshot { copy(storageWasReset = false) }
     }
@@ -322,6 +330,13 @@ class SecureConfigStore(
                         if (snap.isHapticFeedbackEnabled) "1" else "0",
                     )
                 }
+
+                if (prev == null || prev.isBiometricUnlockEnabled != snap.isBiometricUnlockEnabled) {
+                    prefs[KEY_BIOMETRIC_UNLOCK] = encryptString(
+                        AAD_BIOMETRIC_UNLOCK,
+                        if (snap.isBiometricUnlockEnabled) "1" else "0",
+                    )
+                }
             }
             lastPersistedSnapshot = snap
         }
@@ -334,7 +349,8 @@ class SecureConfigStore(
             a.lockoutState == b.lockoutState &&
             a.relockPolicy == b.relockPolicy &&
             a.isWinkAnimationEnabled == b.isWinkAnimationEnabled &&
-            a.isHapticFeedbackEnabled == b.isHapticFeedbackEnabled
+            a.isHapticFeedbackEnabled == b.isHapticFeedbackEnabled &&
+            a.isBiometricUnlockEnabled == b.isBiometricUnlockEnabled
 
     private fun decodePreferences(prefs: Preferences): LockConfigSnapshot {
         val setupComplete = prefs[KEY_SETUP_COMPLETE]?.let {
@@ -366,6 +382,10 @@ class SecureConfigStore(
             decryptString(AAD_HAPTIC_FEEDBACK, it) != "0"
         } ?: true
 
+        val biometricEnabled = prefs[KEY_BIOMETRIC_UNLOCK]?.let {
+            decryptString(AAD_BIOMETRIC_UNLOCK, it) == "1"
+        } ?: false
+
         return LockConfigSnapshot(
             isSetupComplete = setupComplete && pinMaterial != null,
             pinMaterial = pinMaterial,
@@ -374,6 +394,7 @@ class SecureConfigStore(
             relockPolicy = relockPolicy,
             isWinkAnimationEnabled = winkEnabled,
             isHapticFeedbackEnabled = hapticEnabled,
+            isBiometricUnlockEnabled = biometricEnabled,
             storageWasReset = false,
         )
     }

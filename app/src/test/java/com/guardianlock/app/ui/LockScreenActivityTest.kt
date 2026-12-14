@@ -43,4 +43,22 @@ class LockScreenActivityTest {
         controller.pause().stop().destroy()
         assertNull(LockScreenActivity.activeLockedPackage)
     }
+
+    @Test
+    fun `dismissActive finishes active LockScreenActivity and clears activeLockedPackage`() {
+        val intent = Intent().apply {
+            putExtras(bundleOf(LockScreenActivity.EXTRA_PACKAGE_NAME to "com.whatsapp"))
+        }
+        val controller = Robolectric.buildActivity(LockScreenActivity::class.java, intent)
+        val activity = controller.setup().get()
+
+        assertFalse(activity.isFinishing)
+        assertEquals("com.whatsapp", LockScreenActivity.activeLockedPackage)
+
+        LockScreenActivity.dismissActive()
+
+        assertTrue(activity.isFinishing)
+        assertNull(LockScreenActivity.activeLockedPackage)
+        controller.destroy()
+    }
 }

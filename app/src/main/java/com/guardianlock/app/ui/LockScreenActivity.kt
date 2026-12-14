@@ -1,5 +1,6 @@
 package com.guardianlock.app.ui
 
+import android.annotation.SuppressLint
 import android.content.Intent
 import android.graphics.Color
 import android.os.Build
@@ -14,6 +15,7 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.AppCompatActivity
+import androidx.biometric.BiometricPrompt
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.lifecycleScope
@@ -21,7 +23,10 @@ import com.guardianlock.app.R
 import com.guardianlock.app.data.AppMetadataCache
 import com.guardianlock.app.data.PreferenceManager
 import com.guardianlock.app.databinding.ActivityLockScreenBinding
+import com.guardianlock.app.security.BiometricAuthHelper
+import com.guardianlock.app.security.BiometricErrorKind
 import com.guardianlock.app.security.UnlockTracker
+import java.lang.ref.WeakReference
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -35,10 +40,21 @@ class LockScreenActivity : AppCompatActivity() {
 
     companion object {
         const val EXTRA_PACKAGE_NAME = "extra_package_name"
+        const val EXTRA_AUTO_BIOMETRIC = "extra_auto_biometric"
 
         @Volatile
         var activeLockedPackage: String? = null
             private set
+
+        @Volatile
+        var onOverlayShieldDismissRequested: ((String) -> Unit)? = null
+
+        @Volatile
+        private var activeInstance: WeakReference<LockScreenActivity>? = null
+
+        fun dismissActive() {
+            activeInstance?.get()?.dismissCleanly()
+        }
     }
 
     private lateinit var binding: ActivityLockScreenBinding
@@ -49,6 +65,10 @@ class LockScreenActivity : AppCompatActivity() {
     private var lockedPackageName: String? = null
     private var isUnlocking = false
     private var allowClose = false
+    private var shouldAutoPromptBiometric = false
+    private var hasAutoPromptedBiometric = false
+    private var isBiometricPromptShowing = false
+    private var activeBiometricPrompt: BiometricPrompt? = null
     private var metadataJob: Job? = null
 
     private val relaunchHandler = Handler(Looper.getMainLooper())
@@ -95,6 +115,8 @@ class LockScreenActivity : AppCompatActivity() {
         }
         lockedPackageName = pkg
         activeLockedPackage = pkg
+        activeInstance = WeakReference(this)
+        shouldAutoPromptBiometric = intent.getBooleanExtra(EXTRA_AUTO_BIOMETRIC, false)
 
         binding = ActivityLockScreenBinding.inflate(layoutInflater)
         setContentView(binding.root)
@@ -127,18 +149,33 @@ class LockScreenActivity : AppCompatActivity() {
             prefManager = prefManager,
             completeDelayMs = 0L,
             isHostAlive = { !isFinishing && !isDestroyed },
+            onLockoutStateChanged = { lockedOut -> updateBiometricButtonVisibility(lockedOut) },
             onPinEntered = { pin -> pinPad.verifyStoredPin(pin, onSuccess = ::handleUnlockSuccess) },
         )
         pinPad.setPinLength(prefManager.pinLength)
         pinPad.setupNumPad()
+        setupBiometricButton()
         setupBackHandler()
         displayAppInfo(pkg)
+        updateBiometricButtonVisibility()
     }
 
     override fun onResume() {
         super.onResume()
         if (::pinPad.isInitialized) {
             pinPad.resumeLockoutCountdownIfNeeded()
+            updateBiometricButtonVisibility()
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus || isFinishing || isDestroyed || isUnlocking) return
+        val pkg = lockedPackageName ?: return
+        onOverlayShieldDismissRequested?.invoke(pkg)
+        if (shouldAutoPromptBiometric && !hasAutoPromptedBiometric && canTriggerBiometricNow()) {
+            hasAutoPromptedBiometric = true
+            triggerBiometricPrompt()
         }
     }
 
@@ -155,6 +192,9 @@ class LockScreenActivity : AppCompatActivity() {
         activeLockedPackage = newPkg
         isUnlocking = false
         allowClose = false
+        shouldAutoPromptBiometric = intent.getBooleanExtra(EXTRA_AUTO_BIOMETRIC, false)
+        hasAutoPromptedBiometric = false
+        cancelActiveBiometricPrompt()
 
         if (::welcomeOverlay.isInitialized) {
             welcomeOverlay.cancel()
@@ -169,12 +209,20 @@ class LockScreenActivity : AppCompatActivity() {
             pinPad.resumeLockoutCountdownIfNeeded()
         }
         displayAppInfo(newPkg)
+        updateBiometricButtonVisibility()
     }
 
     override fun onStop() {
         super.onStop()
         relaunchHandler.removeCallbacks(relaunchRunnable)
-        if (!isFinishing && !isDestroyed && !isUnlocking && !allowClose && lockedPackageName != null) {
+        if (!isFinishing &&
+            !isDestroyed &&
+            !isUnlocking &&
+            !allowClose &&
+            !isBiometricPromptShowing &&
+            UnlockTracker.isScreenOn &&
+            lockedPackageName != null
+        ) {
             relaunchHandler.postDelayed(relaunchRunnable, 200)
         }
     }
@@ -182,6 +230,10 @@ class LockScreenActivity : AppCompatActivity() {
     override fun onDestroy() {
         metadataJob?.cancel()
         relaunchHandler.removeCallbacks(relaunchRunnable)
+        cancelActiveBiometricPrompt()
+        if (activeInstance?.get() === this) {
+            activeInstance = null
+        }
         if (activeLockedPackage == lockedPackageName) {
             activeLockedPackage = null
         }
@@ -199,6 +251,92 @@ class LockScreenActivity : AppCompatActivity() {
             return true
         }
         return super.dispatchKeyEvent(event)
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun setupBiometricButton() {
+        binding.btnBiometric.setOnClickListener { triggerBiometricPrompt() }
+        binding.btnBiometric.setOnTouchListener(
+            ElasticTouchListener(
+                onDown = { if (prefManager.isHapticFeedbackEnabled) HapticEngine.keyTap(this) },
+            ),
+        )
+    }
+
+    private fun canTriggerBiometricNow(): Boolean =
+        ::prefManager.isInitialized &&
+            prefManager.isBiometricUnlockEnabled &&
+            !prefManager.lockoutManager.isLockedOut() &&
+            BiometricAuthHelper.canUseBiometrics(this)
+
+    private fun updateBiometricButtonVisibility(
+        lockedOut: Boolean = prefManager.lockoutManager.isLockedOut(),
+    ) {
+        if (!::binding.isInitialized) return
+        val visible = !lockedOut &&
+            prefManager.isBiometricUnlockEnabled &&
+            BiometricAuthHelper.canUseBiometrics(this)
+        binding.btnBiometric.visibility = if (visible) View.VISIBLE else View.INVISIBLE
+        if (lockedOut && isBiometricPromptShowing) {
+            cancelActiveBiometricPrompt()
+        }
+    }
+
+    private fun triggerBiometricPrompt() {
+        if (isFinishing || isDestroyed || isUnlocking || isBiometricPromptShowing) return
+        if (!canTriggerBiometricNow()) {
+            updateBiometricButtonVisibility()
+            return
+        }
+        val pkg = lockedPackageName ?: return
+        val appLabel = AppMetadataCache.getCached(pkg)?.label ?: binding.appNameText.text.toString()
+        isBiometricPromptShowing = true
+        activeBiometricPrompt = BiometricAuthHelper.authenticate(
+            activity = this,
+            title = getString(R.string.biometric_prompt_title_app, appLabel),
+            subtitle = getString(R.string.biometric_prompt_subtitle),
+            negativeButtonText = getString(R.string.biometric_prompt_negative),
+            onSuccess = {
+                isBiometricPromptShowing = false
+                activeBiometricPrompt = null
+                if (!isFinishing && !isDestroyed && !isUnlocking) {
+                    prefManager.lockoutManager.resetOnSuccess()
+                    handleUnlockSuccess()
+                }
+            },
+            onError = { kind ->
+                isBiometricPromptShowing = false
+                activeBiometricPrompt = null
+                if (!isFinishing && !isDestroyed && kind == BiometricErrorKind.LOCKOUT) {
+                    pinPad.showError(getString(R.string.biometric_err_lockout), isWarning = true)
+                }
+            },
+            onCancel = {
+                isBiometricPromptShowing = false
+                activeBiometricPrompt = null
+            },
+        )
+    }
+
+    private fun cancelActiveBiometricPrompt() {
+        isBiometricPromptShowing = false
+        try {
+            activeBiometricPrompt?.cancelAuthentication()
+        } catch (_: Exception) {
+        }
+        activeBiometricPrompt = null
+    }
+
+    private fun dismissCleanly() {
+        allowClose = true
+        relaunchHandler.removeCallbacks(relaunchRunnable)
+        cancelActiveBiometricPrompt()
+        if (activeLockedPackage == lockedPackageName) {
+            activeLockedPackage = null
+        }
+        if (!isFinishing && !isDestroyed) {
+            finish()
+        }
     }
 
     private fun displayAppInfo(pkg: String) {

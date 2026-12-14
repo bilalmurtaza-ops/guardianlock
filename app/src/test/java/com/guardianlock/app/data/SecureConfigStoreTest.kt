@@ -215,9 +215,9 @@ class SecureConfigStoreTest {
         store.savePin("4829")
         testScheduler.advanceUntilIdle()
         val baselineEncrypts = cipher.encryptCalls
-        assertEquals(7, baselineEncrypts)
+        assertEquals(8, baselineEncrypts)
 
-        // Single field edit must encrypt only 1 key (not all 7)
+        // Single field edit must encrypt only 1 key (not all 8)
         store.setRelockPolicy(RelockPolicy.GRACE_30_SECONDS)
         testScheduler.advanceUntilIdle()
         store.awaitPendingWrites()
@@ -229,11 +229,18 @@ class SecureConfigStoreTest {
         store.awaitPendingWrites()
         assertEquals(baselineEncrypts + 1, cipher.encryptCalls)
 
+        // Enabling biometric unlock encrypts only biometric_unlock_enabled
+        store.setBiometricUnlockEnabled(true)
+        testScheduler.advanceUntilIdle()
+        store.awaitPendingWrites()
+        assertTrue(store.state.value.isBiometricUnlockEnabled)
+        assertEquals(baselineEncrypts + 2, cipher.encryptCalls)
+
         // Burst toggling multiple apps before scheduler drains coalesces locked_apps into 1 encrypt
         store.addLockedApp("com.instagram.android")
         store.addLockedApp("com.whatsapp")
         testScheduler.advanceUntilIdle()
         store.awaitPendingWrites()
-        assertEquals(baselineEncrypts + 2, cipher.encryptCalls)
+        assertEquals(baselineEncrypts + 3, cipher.encryptCalls)
     }
 }

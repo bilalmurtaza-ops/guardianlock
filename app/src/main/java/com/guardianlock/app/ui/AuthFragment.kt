@@ -1,19 +1,25 @@
 package com.guardianlock.app.ui
 
+import android.content.Intent
 import android.os.Bundle
+import android.provider.Settings
 import android.text.InputFilter
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
+import androidx.biometric.BiometricPrompt
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.lifecycleScope
 import com.guardianlock.app.R
 import com.guardianlock.app.data.PreferenceManager
 import com.guardianlock.app.databinding.FragmentAuthBinding
+import com.guardianlock.app.security.BiometricAuthHelper
+import com.guardianlock.app.security.BiometricCapability
 import com.guardianlock.app.security.LockoutOutcome
 import com.guardianlock.app.security.PinValidator
 import com.guardianlock.app.security.RelockPolicy
+import com.guardianlock.app.security.UnlockTracker
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -26,6 +32,8 @@ class AuthFragment : Fragment() {
     private lateinit var prefManager: PreferenceManager
     private var selectedNewPinLength: Int = PinValidator.DEFAULT_PIN_LENGTH
     private var isSaving = false
+    private var updatingBiometricToggle = false
+    private var activeBiometricPrompt: BiometricPrompt? = null
 
     private enum class MessageTone { ERROR, INFO, SUCCESS }
 
@@ -56,11 +64,14 @@ class AuthFragment : Fragment() {
         if (_binding != null) {
             syncInputMaxLengths()
             renderRelockPolicyPills()
+            renderBiometricToggle()
         }
     }
 
     override fun onStop() {
         super.onStop()
+        activeBiometricPrompt?.cancelAuthentication()
+        activeBiometricPrompt = null
         clearPinInputs()
     }
 
@@ -162,6 +173,14 @@ class AuthFragment : Fragment() {
 
     private fun setupToggles() {
         val haptics = prefManager.isHapticFeedbackEnabled
+        binding.biometricToggle.isHapticEnabled = haptics
+        renderBiometricToggle()
+        binding.biometricToggle.onCheckedChangeListener = { isChecked ->
+            if (!updatingBiometricToggle) {
+                onBiometricToggleChanged(isChecked)
+            }
+        }
+
         binding.winkToggle.isHapticEnabled = haptics
         binding.winkToggle.isChecked = prefManager.isWinkAnimationEnabled
         binding.winkToggle.onCheckedChangeListener = { isChecked ->
@@ -172,8 +191,103 @@ class AuthFragment : Fragment() {
         binding.hapticToggle.isChecked = haptics
         binding.hapticToggle.onCheckedChangeListener = { isChecked ->
             prefManager.isHapticFeedbackEnabled = isChecked
+            binding.biometricToggle.isHapticEnabled = isChecked
             binding.winkToggle.isHapticEnabled = isChecked
             binding.hapticToggle.isHapticEnabled = isChecked
+        }
+    }
+
+    private fun renderBiometricToggle() {
+        val b = _binding ?: return
+        val ctx = context ?: return
+        val capability = BiometricAuthHelper.getCapability(ctx)
+        updatingBiometricToggle = true
+        when (capability) {
+            BiometricCapability.AVAILABLE -> {
+                b.biometricToggle.isEnabled = true
+                b.biometricToggle.alpha = 1f
+                b.biometricToggle.setChecked(prefManager.isBiometricUnlockEnabled, animate = false)
+                b.biometricDesc.setText(R.string.auth_biometric_desc_available)
+                b.biometricCard.isClickable = false
+                b.biometricCard.setOnClickListener(null)
+            }
+            BiometricCapability.NONE_ENROLLED -> {
+                b.biometricToggle.isEnabled = false
+                b.biometricToggle.alpha = 0.45f
+                b.biometricToggle.setChecked(false, animate = false)
+                b.biometricDesc.setText(R.string.auth_biometric_desc_none_enrolled)
+                b.biometricCard.isClickable = true
+                b.biometricCard.setOnClickListener { openBiometricEnrollment() }
+            }
+            BiometricCapability.UNAVAILABLE -> {
+                b.biometricToggle.isEnabled = false
+                b.biometricToggle.alpha = 0.45f
+                b.biometricToggle.setChecked(false, animate = false)
+                b.biometricDesc.setText(R.string.auth_biometric_desc_unavailable)
+                b.biometricCard.isClickable = false
+                b.biometricCard.setOnClickListener(null)
+            }
+        }
+        updatingBiometricToggle = false
+    }
+
+    private fun onBiometricToggleChanged(isChecked: Boolean) {
+        if (!isChecked) {
+            prefManager.isBiometricUnlockEnabled = false
+            return
+        }
+        val act = activity ?: return
+        if (BiometricAuthHelper.getCapability(act) != BiometricCapability.AVAILABLE) {
+            renderBiometricToggle()
+            return
+        }
+        // Revert visually until user confirms biometrics via the system prompt.
+        setBiometricToggleChecked(checked = false, animate = false)
+        activeBiometricPrompt?.cancelAuthentication()
+        activeBiometricPrompt = BiometricAuthHelper.authenticate(
+            activity = act,
+            title = getString(R.string.auth_biometric_enable_title),
+            subtitle = getString(R.string.auth_biometric_enable_subtitle),
+            negativeButtonText = getString(R.string.biometric_prompt_negative),
+            onSuccess = {
+                activeBiometricPrompt = null
+                prefManager.isBiometricUnlockEnabled = true
+                if (_binding != null) {
+                    setBiometricToggleChecked(checked = true, animate = true)
+                }
+            },
+            onError = {
+                activeBiometricPrompt = null
+                if (_binding != null) {
+                    setBiometricToggleChecked(checked = false, animate = false)
+                }
+            },
+            onCancel = {
+                activeBiometricPrompt = null
+                if (_binding != null) {
+                    setBiometricToggleChecked(checked = false, animate = false)
+                }
+            },
+        )
+    }
+
+    private fun setBiometricToggleChecked(checked: Boolean, animate: Boolean) {
+        val b = _binding ?: return
+        updatingBiometricToggle = true
+        b.biometricToggle.setChecked(checked, animate = animate)
+        updatingBiometricToggle = false
+    }
+
+    private fun openBiometricEnrollment() {
+        UnlockTracker.markAwaitingPermissionReturn()
+        try {
+            startActivity(BiometricAuthHelper.buildEnrollIntent())
+        } catch (_: Exception) {
+            try {
+                startActivity(Intent(Settings.ACTION_SECURITY_SETTINGS))
+            } catch (_: Exception) {
+                UnlockTracker.clearPermissionReturn()
+            }
         }
     }
 

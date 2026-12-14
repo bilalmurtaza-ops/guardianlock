@@ -1,5 +1,6 @@
 package com.guardianlock.app.ui
 
+import android.annotation.SuppressLint
 import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
@@ -12,12 +13,15 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.appcompat.app.AppCompatActivity
+import androidx.biometric.BiometricPrompt
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.lifecycleScope
 import com.guardianlock.app.R
 import com.guardianlock.app.data.PreferenceManager
 import com.guardianlock.app.databinding.ActivityPinSetupBinding
+import com.guardianlock.app.security.BiometricAuthHelper
+import com.guardianlock.app.security.BiometricErrorKind
 import com.guardianlock.app.security.PinValidator
 import com.guardianlock.app.security.UnlockTracker
 import kotlinx.coroutines.Dispatchers
@@ -33,6 +37,9 @@ class PinSetupActivity : AppCompatActivity() {
 
     private var isVerifyMode = false
     private var isSavingPin = false
+    private var hasAutoPromptedBiometric = false
+    private var isBiometricPromptShowing = false
+    private var activeBiometricPrompt: BiometricPrompt? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(
@@ -76,26 +83,112 @@ class PinSetupActivity : AppCompatActivity() {
             lockoutGateEnabled = { isVerifyMode },
             completeDelayMs = if (isVerifyMode) 0L else 70L,
             isHostAlive = { !isFinishing && !isDestroyed },
+            onLockoutStateChanged = { lockedOut -> updateBiometricButtonVisibility(lockedOut) },
             onPinEntered = ::onPinEntered,
         )
         pinPad.setPinLength(activePinLength)
         pinPad.setupNumPad()
 
         setupPinLengthSelector()
+        setupBiometricButton()
         setupBackHandler()
         renderModeHeader()
+        updateBiometricButtonVisibility()
     }
 
     override fun onResume() {
         super.onResume()
-        if (isVerifyMode) pinPad.resumeLockoutCountdownIfNeeded()
+        if (isVerifyMode) {
+            pinPad.resumeLockoutCountdownIfNeeded()
+            updateBiometricButtonVisibility()
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus || !isVerifyMode || isFinishing || isDestroyed) return
+        if (!hasAutoPromptedBiometric && canTriggerBiometricNow()) {
+            hasAutoPromptedBiometric = true
+            triggerBiometricPrompt()
+        }
     }
 
     override fun onDestroy() {
+        cancelActiveBiometricPrompt()
         if (::pinPad.isInitialized) {
             pinPad.destroy()
         }
         super.onDestroy()
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun setupBiometricButton() {
+        binding.btnBiometric.setOnClickListener { triggerBiometricPrompt() }
+        binding.btnBiometric.setOnTouchListener(
+            ElasticTouchListener(
+                onDown = { if (prefManager.isHapticFeedbackEnabled) HapticEngine.keyTap(this) },
+            ),
+        )
+    }
+
+    private fun canTriggerBiometricNow(): Boolean =
+        isVerifyMode &&
+            ::prefManager.isInitialized &&
+            prefManager.isBiometricUnlockEnabled &&
+            !prefManager.lockoutManager.isLockedOut() &&
+            BiometricAuthHelper.canUseBiometrics(this)
+
+    private fun updateBiometricButtonVisibility(
+        lockedOut: Boolean = prefManager.lockoutManager.isLockedOut(),
+    ) {
+        if (!::binding.isInitialized) return
+        val visible = isVerifyMode &&
+            !lockedOut &&
+            prefManager.isBiometricUnlockEnabled &&
+            BiometricAuthHelper.canUseBiometrics(this)
+        binding.btnBiometric.visibility = if (visible) View.VISIBLE else View.INVISIBLE
+        if (lockedOut && isBiometricPromptShowing) {
+            cancelActiveBiometricPrompt()
+        }
+    }
+
+    private fun triggerBiometricPrompt() {
+        if (isFinishing || isDestroyed || isBiometricPromptShowing || !canTriggerBiometricNow()) return
+        isBiometricPromptShowing = true
+        activeBiometricPrompt = BiometricAuthHelper.authenticate(
+            activity = this,
+            title = getString(R.string.biometric_prompt_title_guardian),
+            subtitle = getString(R.string.biometric_prompt_subtitle),
+            negativeButtonText = getString(R.string.biometric_prompt_negative),
+            onSuccess = {
+                isBiometricPromptShowing = false
+                activeBiometricPrompt = null
+                if (!isFinishing && !isDestroyed) {
+                    prefManager.lockoutManager.resetOnSuccess()
+                    navigateToMain()
+                }
+            },
+            onError = { kind ->
+                isBiometricPromptShowing = false
+                activeBiometricPrompt = null
+                if (!isFinishing && !isDestroyed && kind == BiometricErrorKind.LOCKOUT) {
+                    pinPad.showError(getString(R.string.biometric_err_lockout), isWarning = true)
+                }
+            },
+            onCancel = {
+                isBiometricPromptShowing = false
+                activeBiometricPrompt = null
+            },
+        )
+    }
+
+    private fun cancelActiveBiometricPrompt() {
+        isBiometricPromptShowing = false
+        try {
+            activeBiometricPrompt?.cancelAuthentication()
+        } catch (_: Exception) {
+        }
+        activeBiometricPrompt = null
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
