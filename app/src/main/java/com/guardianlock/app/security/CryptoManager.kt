@@ -6,44 +6,92 @@ import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.PBEKeySpec
 
 /**
- * Handles PIN hashing using PBKDF2WithHmacSHA256.
+ * Handles PIN key derivation and constant-time verification using PBKDF2WithHmacSHA256.
  *
- * The iteration count is a parameter, not a fixed assumption baked into
- * every hash: callers must persist whatever count was used to produce a
- * given hash (see [com.guardianlock.app.data.PreferenceManager]) and pass
- * that same count back into [verifyPin]. That's what lets [DEFAULT_ITERATIONS]
- * be raised later — to keep pace with hardware getting faster at brute-forcing
- * — without invalidating every PIN created under the old count.
+ * The iteration count is stored alongside every derived hash so [DEFAULT_ITERATIONS]
+ * can be raised in future releases while legacy hashes continue to verify and upgrade
+ * transparently upon the next successful authentication.
  */
 object CryptoManager {
 
     private const val ALGORITHM = "PBKDF2WithHmacSHA256"
 
-    /** Iteration count for newly-created PINs. OWASP's 2023 minimum for PBKDF2-HMAC-SHA256. */
+    /** Iteration count for newly-created or rehashed PINs (OWASP 2023+ PBKDF2-HMAC-SHA256 floor). */
     const val DEFAULT_ITERATIONS = 210_000
 
-    private const val KEY_LENGTH = 256
-    private const val SALT_LENGTH = 32
+    /** Iteration count implied by legacy installs prior to explicit iteration persistence. */
+    const val LEGACY_ITERATIONS = 120_000
+
+    /** Minimum acceptable iteration count enforced on all derivations. */
+    const val MIN_ITERATIONS = 100_000
+
+    /** Minimum salt size in bytes. */
+    const val MIN_SALT_LENGTH = 16
+
+    private const val KEY_LENGTH_BITS = 256
+    private const val SALT_LENGTH_BYTES = 32
+
+    private val secureRandom = SecureRandom()
 
     fun generateSalt(): ByteArray {
-        val salt = ByteArray(SALT_LENGTH)
-        SecureRandom().nextBytes(salt)
+        val salt = ByteArray(SALT_LENGTH_BYTES)
+        secureRandom.nextBytes(salt)
         return salt
     }
 
-    fun hashPin(pin: String, salt: ByteArray, iterations: Int = DEFAULT_ITERATIONS): ByteArray {
-        val spec = PBEKeySpec(pin.toCharArray(), salt, iterations, KEY_LENGTH)
-        try {
+    fun hashPin(pin: CharArray, salt: ByteArray, iterations: Int = DEFAULT_ITERATIONS): ByteArray {
+        require(pin.isNotEmpty()) { "PIN must not be empty" }
+        require(salt.size >= MIN_SALT_LENGTH) { "Salt must be at least $MIN_SALT_LENGTH bytes" }
+        require(iterations >= MIN_ITERATIONS) { "Iterations must be at least $MIN_ITERATIONS" }
+
+        val spec = PBEKeySpec(pin, salt, iterations, KEY_LENGTH_BITS)
+        return try {
             val factory = SecretKeyFactory.getInstance(ALGORITHM)
-            return factory.generateSecret(spec).encoded
+            factory.generateSecret(spec).encoded
         } finally {
             spec.clearPassword()
         }
     }
 
-    fun verifyPin(pin: String, salt: ByteArray, expectedHash: ByteArray, iterations: Int): Boolean {
-        val actualHash = hashPin(pin, salt, iterations)
-        // Constant-time comparison to prevent timing attacks
-        return MessageDigest.isEqual(actualHash, expectedHash)
+    fun hashPin(pin: String, salt: ByteArray, iterations: Int = DEFAULT_ITERATIONS): ByteArray {
+        val chars = pin.toCharArray()
+        return try {
+            hashPin(chars, salt, iterations)
+        } finally {
+            chars.fill('\u0000')
+        }
     }
+
+    fun verifyPin(
+        pin: CharArray,
+        salt: ByteArray,
+        expectedHash: ByteArray,
+        iterations: Int,
+    ): Boolean {
+        if (pin.isEmpty() || salt.size < MIN_SALT_LENGTH || expectedHash.isEmpty() || iterations < MIN_ITERATIONS) {
+            return false
+        }
+        val actualHash = hashPin(pin, salt, iterations)
+        return try {
+            MessageDigest.isEqual(actualHash, expectedHash)
+        } finally {
+            actualHash.fill(0)
+        }
+    }
+
+    fun verifyPin(
+        pin: String,
+        salt: ByteArray,
+        expectedHash: ByteArray,
+        iterations: Int,
+    ): Boolean {
+        val chars = pin.toCharArray()
+        return try {
+            verifyPin(chars, salt, expectedHash, iterations)
+        } finally {
+            chars.fill('\u0000')
+        }
+    }
+
+    fun needsRehash(storedIterations: Int): Boolean = storedIterations < DEFAULT_ITERATIONS
 }
