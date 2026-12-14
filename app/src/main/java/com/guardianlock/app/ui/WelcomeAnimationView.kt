@@ -15,6 +15,7 @@ import android.view.View
 import android.view.animation.AccelerateInterpolator
 import android.view.animation.DecelerateInterpolator
 import android.widget.FrameLayout
+import androidx.core.graphics.withScale
 
 /**
  * Full-screen overlay that plays a fast, 120Hz-tuned wink success animation.
@@ -84,10 +85,9 @@ class WelcomeAnimationView @JvmOverloads constructor(
         private fun drawWinkingEye(canvas: Canvas, ex: Float, ey: Float, r: Float) {
             if (winkProgress < 0.48f) {
                 val squashY = (1f - winkProgress / 0.48f).coerceAtLeast(0.01f)
-                canvas.save()
-                canvas.scale(1f, squashY, ex, ey)
-                canvas.drawCircle(ex, ey, r, fillPaint)
-                canvas.restore()
+                canvas.withScale(1f, squashY, ex, ey) {
+                    drawCircle(ex, ey, r, fillPaint)
+                }
             } else {
                 val t = ((winkProgress - 0.48f) / 0.52f).coerceIn(0f, 1f)
                 val hw = r * (0.48f + t * 0.68f)

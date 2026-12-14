@@ -13,6 +13,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
 import androidx.core.content.ContextCompat
+import androidx.core.view.isVisible
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -273,7 +274,7 @@ class AppsFragment : Fragment() {
 
     private fun updateEmptyState() {
         val b = _binding ?: return
-        if (b.loadingProgressBar.visibility == View.VISIBLE) return
+        if (b.loadingProgressBar.isVisible) return
         val isEmpty = appListAdapter.itemCount == 0
         b.emptyStateText.visibility = if (isEmpty) View.VISIBLE else View.GONE
         if (isEmpty) {

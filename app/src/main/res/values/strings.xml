@@ -119,11 +119,17 @@
     <string name="auth_verifying">Verifying…</string>
     <string name="auth_pin_changed">PIN changed successfully</string>
     <string name="auth_err_current_length">Enter your current %1$d-digit PIN</string>
-    <string name="auth_err_new_length">New PIN must be %1$d digits</string>
+    <plurals name="auth_err_new_length">
+        <item quantity="one">New PIN must be %d digit</item>
+        <item quantity="other">New PIN must be %d digits</item>
+    </plurals>
     <string name="auth_err_digits_only">PIN may only contain digits 0–9</string>
     <string name="auth_err_mismatch">New PINs do not match</string>
     <string name="auth_err_same_as_current">New PIN must differ from current PIN</string>
-    <string name="auth_err_wrong_current">Current PIN is incorrect (%1$d left)</string>
+    <plurals name="auth_err_wrong_current">
+        <item quantity="one">Current PIN is incorrect (%d attempt left)</item>
+        <item quantity="other">Current PIN is incorrect (%d attempts left)</item>
+    </plurals>
     <string name="auth_err_save_failed">Failed to update PIN securely. Try again.</string>
 
     <string name="auth_section_preferences">Preferences</string>

@@ -46,7 +46,8 @@
             <LinearLayout style="@style/PermissionRow">
                 <ImageView
                     android:id="@+id/checkUsageAccess"
-                    style="@style/PermissionCheck" />
+                    style="@style/PermissionCheck"
+                    android:contentDescription="@string/cd_permission_granted" />
                 <LinearLayout style="@style/PermissionInfo">
                     <TextView style="@style/PermissionTitle" android:text="@string/perms_usage_title" />
                     <TextView style="@style/PermissionDesc" android:text="@string/perms_usage_desc" />
@@ -61,7 +62,8 @@
             <LinearLayout style="@style/PermissionRow">
                 <ImageView
                     android:id="@+id/checkAccessibility"
-                    style="@style/PermissionCheck" />
+                    style="@style/PermissionCheck"
+                    android:contentDescription="@string/cd_permission_granted" />
                 <LinearLayout style="@style/PermissionInfo">
                     <TextView style="@style/PermissionTitle" android:text="@string/perms_accessibility_title" />
                     <TextView style="@style/PermissionDesc" android:text="@string/perms_accessibility_desc" />
@@ -76,7 +78,8 @@
             <LinearLayout style="@style/PermissionRow">
                 <ImageView
                     android:id="@+id/checkOverlay"
-                    style="@style/PermissionCheck" />
+                    style="@style/PermissionCheck"
+                    android:contentDescription="@string/cd_permission_granted" />
                 <LinearLayout style="@style/PermissionInfo">
                     <TextView style="@style/PermissionTitle" android:text="@string/perms_overlay_title" />
                     <TextView style="@style/PermissionDesc" android:text="@string/perms_overlay_desc" />
@@ -91,7 +94,8 @@
             <LinearLayout style="@style/PermissionRow">
                 <ImageView
                     android:id="@+id/checkDeviceAdmin"
-                    style="@style/PermissionCheck" />
+                    style="@style/PermissionCheck"
+                    android:contentDescription="@string/cd_permission_granted" />
                 <LinearLayout style="@style/PermissionInfo">
                     <TextView style="@style/PermissionTitle" android:text="@string/perms_admin_title" />
                     <TextView style="@style/PermissionDesc" android:text="@string/perms_admin_desc" />
@@ -106,7 +110,8 @@
             <LinearLayout style="@style/PermissionRow">
                 <ImageView
                     android:id="@+id/checkBattery"
-                    style="@style/PermissionCheck" />
+                    style="@style/PermissionCheck"
+                    android:contentDescription="@string/cd_permission_granted" />
                 <LinearLayout style="@style/PermissionInfo">
                     <TextView style="@style/PermissionTitle" android:text="@string/perms_battery_title" />
                     <TextView style="@style/PermissionDesc" android:text="@string/perms_battery_desc" />
@@ -124,7 +129,8 @@
                 android:visibility="gone">
                 <ImageView
                     android:id="@+id/checkNotification"
-                    style="@style/PermissionCheck" />
+                    style="@style/PermissionCheck"
+                    android:contentDescription="@string/cd_permission_granted" />
                 <LinearLayout style="@style/PermissionInfo">
                     <TextView style="@style/PermissionTitle" android:text="@string/perms_notification_title" />
                     <TextView style="@style/PermissionDesc" android:text="@string/perms_notification_desc" />

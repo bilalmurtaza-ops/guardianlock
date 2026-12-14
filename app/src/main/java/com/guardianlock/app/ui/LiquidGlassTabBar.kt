@@ -23,6 +23,7 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.view.accessibility.AccessibilityEvent
 import android.view.animation.LinearInterpolator
+import androidx.core.graphics.withClip
 import androidx.core.view.ViewCompat
 import androidx.core.view.accessibility.AccessibilityNodeInfoCompat
 import androidx.customview.widget.ExploreByTouchHelper
@@ -290,40 +291,38 @@ class LiquidGlassTabBar @JvmOverloads constructor(
         indPath.addRoundRect(indRect, iRad, iRad, Path.Direction.CW)
 
         // 3. Draw indicator layers (clipped)
-        canvas.save()
-        canvas.clipPath(indPath)
+        canvas.withClip(indPath) {
+            drawRect(indRect, indFillPaint)
+            drawRect(indRect, gradPaint)
 
-        canvas.drawRect(indRect, indFillPaint)
-        canvas.drawRect(indRect, gradPaint)
+            val edgeW = indRect.width()
+            edgeShader?.let { shader ->
+                shaderMatrix.reset()
+                shaderMatrix.setScale(edgeW / baseTabWidth, 1f)
+                shaderMatrix.postTranslate(iL + edgeW * 0.15f, iT)
+                shader.setLocalMatrix(shaderMatrix)
+                drawRect(iL, iT, iR, iT + dp(2.5f), edgePaint)
+            }
 
-        val edgeW = indRect.width()
-        edgeShader?.let { shader ->
-            shaderMatrix.reset()
-            shaderMatrix.setScale(edgeW / baseTabWidth, 1f)
-            shaderMatrix.postTranslate(iL + edgeW * 0.15f, iT)
-            shader.setLocalMatrix(shaderMatrix)
-            canvas.drawRect(iL, iT, iR, iT + dp(2.5f), edgePaint)
+            val specOff = -(indicatorPosition - 1f) * dp(10f)
+            val specCx = indRect.centerX() + specOff
+            val specCy = iT + dp(10f)
+            specShader?.let { shader ->
+                shaderMatrix.setTranslate(specCx, specCy)
+                shader.setLocalMatrix(shaderMatrix)
+                drawRect(indRect, specPaint)
+            }
+
+            shimShader?.let { shader ->
+                val travel = indRect.width() + shimmerBandWidth * 2f
+                val sx = indRect.left - shimmerBandWidth + shimmerPhase * travel
+                shaderMatrix.setTranslate(sx, iT)
+                shader.setLocalMatrix(shaderMatrix)
+                drawRect(indRect, shimPaint)
+            }
+
+            drawRect(indRect, shadowPaint)
         }
-
-        val specOff = -(indicatorPosition - 1f) * dp(10f)
-        val specCx = indRect.centerX() + specOff
-        val specCy = iT + dp(10f)
-        specShader?.let { shader ->
-            shaderMatrix.setTranslate(specCx, specCy)
-            shader.setLocalMatrix(shaderMatrix)
-            canvas.drawRect(indRect, specPaint)
-        }
-
-        shimShader?.let { shader ->
-            val travel = indRect.width() + shimmerBandWidth * 2f
-            val sx = indRect.left - shimmerBandWidth + shimmerPhase * travel
-            shaderMatrix.setTranslate(sx, iT)
-            shader.setLocalMatrix(shaderMatrix)
-            canvas.drawRect(indRect, shimPaint)
-        }
-
-        canvas.drawRect(indRect, shadowPaint)
-        canvas.restore()
 
         // 4. Indicator border
         canvas.drawPath(indPath, indBorderPaint)

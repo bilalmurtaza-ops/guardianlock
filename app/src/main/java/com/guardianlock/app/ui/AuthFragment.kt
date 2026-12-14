@@ -175,7 +175,11 @@ class AuthFragment : Fragment() {
                     if (current.length != expectedCurrentLength) {
                         getString(R.string.auth_err_current_length, expectedCurrentLength)
                     } else {
-                        getString(R.string.auth_err_new_length, selectedNewPinLength)
+                        resources.getQuantityString(
+                            R.plurals.auth_err_new_length,
+                            selectedNewPinLength,
+                            selectedNewPinLength,
+                        )
                     }
                 }
                 PinValidator.InvalidReason.NON_DIGIT_CHARACTERS -> getString(R.string.auth_err_digits_only)
@@ -232,7 +236,11 @@ class AuthFragment : Fragment() {
                         }
                         is LockoutOutcome.Failed -> {
                             showMessage(
-                                getString(R.string.auth_err_wrong_current, outcome.attemptsRemaining),
+                                resources.getQuantityString(
+                                    R.plurals.auth_err_wrong_current,
+                                    outcome.attemptsRemaining,
+                                    outcome.attemptsRemaining,
+                                ),
                                 MessageTone.ERROR,
                             )
                         }
