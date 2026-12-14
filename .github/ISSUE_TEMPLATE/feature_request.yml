@@ -1,0 +1,19 @@
+name: Feature Request
+description: Propose a security improvement, UX enhancement, or OEM compatibility update
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Use Case
+      description: What limitation or workflow does this address?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Design
+      description: Describe the expected behavior and any security/privacy implications.
+    validations:
+      required: true
