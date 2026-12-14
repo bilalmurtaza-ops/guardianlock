@@ -307,8 +307,13 @@ class LockScreenActivity : AppCompatActivity() {
             onError = { kind ->
                 isBiometricPromptShowing = false
                 activeBiometricPrompt = null
-                if (!isFinishing && !isDestroyed && kind == BiometricErrorKind.LOCKOUT) {
-                    pinPad.showError(getString(R.string.biometric_err_lockout), isWarning = true)
+                if (!isFinishing && !isDestroyed) {
+                    val msgRes = if (kind == BiometricErrorKind.LOCKOUT) {
+                        R.string.biometric_err_lockout
+                    } else {
+                        R.string.biometric_err_generic
+                    }
+                    pinPad.showError(getString(msgRes), isWarning = true)
                 }
             },
             onCancel = {
