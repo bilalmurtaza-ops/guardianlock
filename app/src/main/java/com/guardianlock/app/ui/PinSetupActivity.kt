@@ -226,7 +226,7 @@ class PinSetupActivity : AppCompatActivity() {
 
     private fun styleSegmentedPill(view: TextView, selected: Boolean) {
         if (selected) {
-            view.setBackgroundResource(R.drawable.bg_permission_button)
+            view.setBackgroundResource(R.drawable.bg_segmented_pill_selected)
             view.setTextColor(getColor(R.color.text_primary))
         } else {
             view.background = null

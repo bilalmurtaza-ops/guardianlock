@@ -163,7 +163,7 @@ class AuthFragment : Fragment() {
         val ctx = context ?: return
         view.isSelected = selected
         if (selected) {
-            view.setBackgroundResource(R.drawable.bg_permission_button)
+            view.setBackgroundResource(R.drawable.bg_segmented_pill_selected)
             view.setTextColor(ctx.getColor(R.color.text_primary))
         } else {
             view.background = null
