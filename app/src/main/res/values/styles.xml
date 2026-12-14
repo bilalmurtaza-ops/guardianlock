@@ -33,7 +33,7 @@
         <item name="android:src">@drawable/ic_check_circle</item>
         <item name="android:layout_marginEnd">10dp</item>
         <item name="android:visibility">gone</item>
-        <item name="android:contentDescription">@string/cd_permission_granted</string>
+        <item name="android:contentDescription">@string/cd_permission_granted</item>
     </style>
 
     <!-- Permission info column (name + description) -->
