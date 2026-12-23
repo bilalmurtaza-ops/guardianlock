@@ -397,6 +397,57 @@ class ForegroundSessionEngineAdversarialTest {
     }
 
     @Test
+    fun `closing instagram from split screen with chrome within 700ms of overlay always locks`() {
+        // Reproduces exact sequence caught by the 5000-step adversarial fuzzer
+        engine.onWindowStateChanged(
+            packageName = bitwarden,
+            className = "com.x8bit.bitwarden.AutofillActivity",
+            isOverlayWindow = true,
+            visibleAppPackages = setOf(instagram),
+            hasActiveTransientOverlay = true,
+            nowMs = 1_000L,
+            selfPackage = selfPkg,
+            launcherPackages = launchers,
+            lockedApps = locked,
+            currentlyShowingOverlayPackage = null,
+            rolePackages = roles,
+        )
+        val splitAction = engine.onWindowStateChanged(
+            packageName = chrome,
+            className = "com.google.android.apps.chrome.Main",
+            isOverlayWindow = false,
+            visibleAppPackages = setOf(chrome, instagram),
+            hasActiveTransientOverlay = false,
+            nowMs = 1_140L,
+            selfPackage = selfPkg,
+            launcherPackages = launchers,
+            lockedApps = locked,
+            currentlyShowingOverlayPackage = null,
+            rolePackages = roles,
+            activeAppPackage = chrome,
+        )
+        assertEquals(Action.ShowLock(instagram), splitAction)
+
+        // User unlocks Instagram in split screen while Chrome stays active
+        unlockStore.unlock(instagram)
+
+        // 636ms after Bitwarden overlay (< 700ms), user closes Instagram pane -> only Chrome visible
+        engine.onWindowsChanged(
+            visibleAppPackages = setOf(chrome),
+            activeAppPackage = chrome,
+            hasActiveTransientOverlay = false,
+            nowMs = 1_636L,
+            selfPackage = selfPkg,
+            launcherPackages = launchers,
+            lockedApps = locked,
+            currentlyShowingOverlayPackage = null,
+            rolePackages = roles,
+        )
+        assertFalse(unlockStore.isUnlocked(instagram))
+        assertEquals(Action.ShowLock(instagram), openInstagram(nowMs = 2_000L))
+    }
+
+    @Test
     fun `randomized 5000-step adversarial fuzz never lets instagram open without passcode`() {
         val rng = Random(20261223)
         var nowMs = 10_000L

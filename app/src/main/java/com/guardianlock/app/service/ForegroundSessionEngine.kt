@@ -467,9 +467,7 @@ class ForegroundSessionEngine(
                 }
                 val active = activeAppPackage?.takeIf { it in nonLauncherVisible }
                     ?: nonLauncherVisible.first()
-                if (active != unlockStore.currentForegroundPackage) {
-                    unlockStore.retainOnlyUnlocked(nonLauncherVisible, nowMs, relockPolicy)
-                }
+                unlockStore.retainOnlyUnlocked(nonLauncherVisible, nowMs, relockPolicy)
                 unlockStore.markForegroundVisible(active, nowMs, relockPolicy)
                 unlockStore.currentForegroundPackage = active
                 cancelPendingLauncherLock()
