@@ -256,12 +256,31 @@ class ForegroundSessionEngine(
 
                 if (packageName in lockedApps && !unlockStore.isUnlocked(packageName, nowMs, relockPolicy)) {
                     Action.ShowLock(packageName)
-                } else if (currentlyShowingOverlayPackage != null &&
-                    currentlyShowingOverlayPackage != packageName
-                ) {
-                    Action.DismissOverlay
                 } else {
-                    Action.None
+                    val otherLocked = if (!hasActiveTransientOverlay) {
+                        findUnauthenticatedVisibleLockedApp(
+                            visiblePackages = visibleAppPackages,
+                            excludePackage = packageName,
+                            lockedApps = lockedApps,
+                            nowMs = nowMs,
+                            relockPolicy = relockPolicy,
+                            selfPackage = selfPackage,
+                            launcherPackages = launcherPackages,
+                            imePackages = imePackages,
+                            rolePackages = rolePackages,
+                        )
+                    } else {
+                        null
+                    }
+                    if (otherLocked != null) {
+                        Action.ShowLock(otherLocked)
+                    } else if (currentlyShowingOverlayPackage != null &&
+                        currentlyShowingOverlayPackage != packageName
+                    ) {
+                        Action.DismissOverlay
+                    } else {
+                        Action.None
+                    }
                 }
             }
         }
@@ -448,6 +467,9 @@ class ForegroundSessionEngine(
                 }
                 val active = activeAppPackage?.takeIf { it in nonLauncherVisible }
                     ?: nonLauncherVisible.first()
+                if (active != unlockStore.currentForegroundPackage) {
+                    unlockStore.retainOnlyUnlocked(nonLauncherVisible, nowMs, relockPolicy)
+                }
                 unlockStore.markForegroundVisible(active, nowMs, relockPolicy)
                 unlockStore.currentForegroundPackage = active
                 cancelPendingLauncherLock()
@@ -456,6 +478,12 @@ class ForegroundSessionEngine(
         }
     }
 
+    /**
+     * Finalizes a pending launcher/Recents lock once its grace window has elapsed.
+     *
+     * Returns remaining milliseconds to wait if called slightly early (`nowMs < pendingLauncherLockDueMs`),
+     * or `0L` when settled, cancelled, or paused by an active transient overlay.
+     */
     fun onLauncherGraceExpired(
         nowMs: Long,
         visibleAppPackages: Set<String>,
@@ -465,14 +493,15 @@ class ForegroundSessionEngine(
         rolePackages: SystemRolePackages = SystemRolePackages.EMPTY,
         activeAppPackage: String? = null,
         hasDisplacedAppUnderLauncher: Boolean = false,
-    ) {
+    ): Long {
         val nonLauncherVisible = visibleAppPackages.filterTo(HashSet()) {
             !isLauncherPackage(it, launcherPackages, rolePackages.launchers)
         }
-        synchronized(stateLock) {
-            if (pendingLauncherLockPackage == null) return
-            if (hasActiveTransientOverlay || transientOverlayActive || nowMs < pendingLauncherLockDueMs) {
-                return
+        return synchronized(stateLock) {
+            if (pendingLauncherLockPackage == null) return@synchronized 0L
+            if (hasActiveTransientOverlay || transientOverlayActive) return@synchronized 0L
+            if (nowMs < pendingLauncherLockDueMs) {
+                return@synchronized (pendingLauncherLockDueMs - nowMs).coerceAtLeast(1L)
             }
             val launcherOwnsFocus = isLauncherOwnedFocus(
                 visibleAppPackages = visibleAppPackages,
@@ -496,7 +525,38 @@ class ForegroundSessionEngine(
                 unlockStore.currentForegroundPackage =
                     visibleAppPackages.firstOrNull { isLauncherPackage(it, launcherPackages, rolePackages.launchers) }
             }
+            0L
         }
+    }
+
+    private fun findUnauthenticatedVisibleLockedApp(
+        visiblePackages: Set<String>,
+        excludePackage: String,
+        lockedApps: Set<String>,
+        nowMs: Long,
+        relockPolicy: RelockPolicy,
+        selfPackage: String,
+        launcherPackages: Set<String>,
+        imePackages: Set<String>,
+        rolePackages: SystemRolePackages,
+    ): String? {
+        for (pkg in visiblePackages) {
+            if (pkg == excludePackage || pkg !in lockedApps) continue
+            if (unlockStore.isUnlocked(pkg, nowMs, relockPolicy)) continue
+            val classification = PackageClassifier.classify(
+                packageName = pkg,
+                className = lastActivityClassByPackage[pkg],
+                selfPackageName = selfPackage,
+                launcherPackages = launcherPackages,
+                lockedApps = lockedApps,
+                isOverlayWindow = false,
+                underlyingAppStillVisible = visiblePackages.size > 1,
+                imePackages = imePackages,
+                rolePackages = rolePackages,
+            )
+            if (classification == Classification.REGULAR_APP) return pkg
+        }
+        return null
     }
 
     private fun isLauncherPackage(pkg: String, primary: Set<String>, secondary: Set<String>): Boolean =

@@ -309,17 +309,22 @@ class AppLockService : Service() {
     private fun scheduleFallbackLauncherLock(delayMs: Long) {
         fallbackLauncherJob?.cancel()
         fallbackLauncherJob = serviceScope.launch {
-            delay(delayMs)
-            val nowMs = SystemClock.elapsedRealtime()
-            val roles = roleResolver.get(nowMs)
-            fallbackSessionEngine.onLauncherGraceExpired(
-                nowMs = nowMs,
-                visibleAppPackages = roles.launchers,
-                hasActiveTransientOverlay = false,
-                launcherPackages = roles.launchers,
-                relockPolicy = prefManager.relockPolicy,
-                rolePackages = roles,
-            )
+            var remainingWaitMs = delayMs
+            var retries = 0
+            while (remainingWaitMs > 0L && retries < 3) {
+                delay(remainingWaitMs)
+                val nowMs = SystemClock.elapsedRealtime()
+                val roles = roleResolver.get(nowMs)
+                remainingWaitMs = fallbackSessionEngine.onLauncherGraceExpired(
+                    nowMs = nowMs,
+                    visibleAppPackages = roles.launchers,
+                    hasActiveTransientOverlay = false,
+                    launcherPackages = roles.launchers,
+                    relockPolicy = prefManager.relockPolicy,
+                    rolePackages = roles,
+                )
+                retries++
+            }
         }
     }
 

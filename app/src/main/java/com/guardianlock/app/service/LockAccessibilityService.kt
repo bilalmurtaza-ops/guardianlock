@@ -198,6 +198,11 @@ class LockAccessibilityService : AccessibilityService() {
                 AppMetadataCache.prewarm(this@LockAccessibilityService, prefManager.getLockedApps())
             } catch (_: Exception) {
             }
+            withContext(Dispatchers.Main.immediate) {
+                if (isRunning && UnlockTracker.isScreenOn) {
+                    checkVisibleWindowsNow()
+                }
+            }
         }
 
         ensureForegroundServiceRunning()
@@ -496,11 +501,12 @@ class LockAccessibilityService : AccessibilityService() {
             }
 
             if (rootPkg != null) {
+                val rootIsLauncher = rootPkg in roles.launchers
                 val action = sessionEngine.onWindowStateChanged(
                     packageName = rootPkg,
                     className = null,
                     isOverlayWindow = false,
-                    visibleAppPackages = emptySet(),
+                    visibleAppPackages = if (rootIsLauncher) setOf(rootPkg) else emptySet(),
                     hasActiveTransientOverlay = false,
                     nowMs = nowMs,
                     selfPackage = packageName,
@@ -511,6 +517,7 @@ class LockAccessibilityService : AccessibilityService() {
                     relockPolicy = prefManager.relockPolicy,
                     rolePackages = roles,
                     pipAppPackages = snapshot.pipAppPackages,
+                    activeAppPackage = if (rootIsLauncher) rootPkg else null,
                 )
                 executeAction(action)
             }
@@ -571,20 +578,25 @@ class LockAccessibilityService : AccessibilityService() {
     private fun scheduleLauncherLock(delayMs: Long) {
         pendingLauncherLockJob?.cancel()
         pendingLauncherLockJob = serviceScope.launch {
-            delay(delayMs)
-            val nowMs = SystemClock.elapsedRealtime()
-            val roles = currentRolePackages(nowMs)
-            val snapshot = inspectWindows(roles)
-            sessionEngine.onLauncherGraceExpired(
-                nowMs = nowMs,
-                visibleAppPackages = snapshot.visibleAppPackages,
-                hasActiveTransientOverlay = snapshot.hasActiveTransientOverlay,
-                launcherPackages = roles.launchers,
-                relockPolicy = prefManager.relockPolicy,
-                rolePackages = roles,
-                activeAppPackage = snapshot.activeAppPackage,
-                hasDisplacedAppUnderLauncher = snapshot.hasDisplacedAppUnderLauncher,
-            )
+            var remainingWaitMs = delayMs
+            var retries = 0
+            while (remainingWaitMs > 0L && retries < 3) {
+                delay(remainingWaitMs)
+                val nowMs = SystemClock.elapsedRealtime()
+                val roles = currentRolePackages(nowMs)
+                val snapshot = inspectWindows(roles)
+                remainingWaitMs = sessionEngine.onLauncherGraceExpired(
+                    nowMs = nowMs,
+                    visibleAppPackages = snapshot.visibleAppPackages,
+                    hasActiveTransientOverlay = snapshot.hasActiveTransientOverlay,
+                    launcherPackages = roles.launchers,
+                    relockPolicy = prefManager.relockPolicy,
+                    rolePackages = roles,
+                    activeAppPackage = snapshot.activeAppPackage,
+                    hasDisplacedAppUnderLauncher = snapshot.hasDisplacedAppUnderLauncher,
+                )
+                retries++
+            }
         }
     }
 
