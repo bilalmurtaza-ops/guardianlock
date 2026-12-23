@@ -166,6 +166,18 @@ class ForegroundSessionEngine(
             }
 
             Classification.LAUNCHER -> {
+                val launcherOwnsScreen = !hasActiveTransientOverlay && (
+                    isLauncherOwnedFocus(
+                        visibleAppPackages = visibleAppPackages,
+                        activeAppPackage = activeAppPackage,
+                        launcherPackages = launcherPackages,
+                        roleLaunchers = rolePackages.launchers,
+                    ) ||
+                        hasDisplacedAppUnderLauncher
+                    )
+                if (launcherOwnsScreen) {
+                    clearTransientOverlayState()
+                }
                 if (hasActiveTransientOverlay || isTransientOverlayActive(nowMs)) {
                     // Never dismiss an active lock prompt on a transient-overlay launcher flash.
                     Action.None
@@ -301,16 +313,20 @@ class ForegroundSessionEngine(
         val nonLauncherVisible = visibleAppPackages.filterTo(LinkedHashSet()) {
             !isLauncherPackage(it, launcherPackages, rolePackages.launchers)
         }
+        val launcherOwnsFocus = isLauncherOwnedFocus(
+            visibleAppPackages = visibleAppPackages,
+            activeAppPackage = activeAppPackage,
+            launcherPackages = launcherPackages,
+            roleLaunchers = rolePackages.launchers,
+        )
+        if (launcherOwnsFocus || hasDisplacedAppUnderLauncher) {
+            // Live non-empty snapshot confirms no transient overlay and launcher owns focus (Home/Recents).
+            clearTransientOverlayState()
+        }
 
         if (!isTransientOverlayActive(nowMs)) {
             if (nonLauncherVisible.isNotEmpty()) {
                 transientOverlayActive = false
-                val launcherOwnsFocus = isLauncherOwnedFocus(
-                    visibleAppPackages = visibleAppPackages,
-                    activeAppPackage = activeAppPackage,
-                    launcherPackages = launcherPackages,
-                    roleLaunchers = rolePackages.launchers,
-                )
                 if (launcherOwnsFocus || hasDisplacedAppUnderLauncher) {
                     // Launcher Recents owns focus (including QuickstepLauncher) while task previews stay listed.
                     val pendingPkg = pendingLauncherLockPackage
@@ -455,7 +471,7 @@ class ForegroundSessionEngine(
         }
         synchronized(stateLock) {
             if (pendingLauncherLockPackage == null) return
-            if (hasActiveTransientOverlay || isTransientOverlayActive(nowMs) || nowMs < pendingLauncherLockDueMs) {
+            if (hasActiveTransientOverlay || transientOverlayActive || nowMs < pendingLauncherLockDueMs) {
                 return
             }
             val launcherOwnsFocus = isLauncherOwnedFocus(
@@ -516,6 +532,11 @@ class ForegroundSessionEngine(
             unlockStore.markBackgrounded(pendingPkg, nowMs, relockPolicy)
         }
         cancelPendingLauncherLock()
+    }
+
+    private fun clearTransientOverlayState() {
+        transientOverlayActive = false
+        lastTransientOverlayEventMs = 0L
     }
 
     private fun cancelPendingLauncherLock() {

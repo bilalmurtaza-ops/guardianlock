@@ -603,7 +603,7 @@ class LockAccessibilityService : AccessibilityService() {
                 if (!UnlockTracker.isScreenOn) break
                 val lockedApps = prefManager.getLockedApps()
                 if (lockedApps.isEmpty()) break
-                if (overlayController.isShowing || LockScreenActivity.activeLockedPackage != null) continue
+                if (overlayController.isShowing || LockScreenActivity.isForegroundActive) continue
                 val elapsedBeforeQuery = SystemClock.elapsedRealtime()
                 if (sessionEngine.isTransientOverlayActive(elapsedBeforeQuery)) continue
                 if (elapsedBeforeQuery - lastAccessibilityEventAtMs < EVENT_SUPPRESS_POLL_WINDOW_MS) {
@@ -672,11 +672,11 @@ class LockAccessibilityService : AccessibilityService() {
         if (::overlayController.isInitialized) {
             overlayController.currentLockedPackage?.let { return it }
         }
-        return LockScreenActivity.activeLockedPackage
+        return LockScreenActivity.activeLockedPackage?.takeIf { LockScreenActivity.isForegroundActive }
     }
 
     private fun showLockForPackage(packageName: String) {
-        if (LockScreenActivity.activeLockedPackage == packageName) return
+        if (LockScreenActivity.isForegroundActive && LockScreenActivity.activeLockedPackage == packageName) return
         val useBiometric = prefManager.isBiometricUnlockEnabled &&
             !prefManager.lockoutManager.isLockedOut() &&
             BiometricAuthHelper.canUseBiometrics(this)

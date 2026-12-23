@@ -223,7 +223,7 @@ class AppLockService : Service() {
                 val lockedApps = prefManager.getLockedApps()
                 if (lockedApps.isEmpty()) break
                 if (fallbackOverlayController?.isShowing == true ||
-                    LockScreenActivity.activeLockedPackage != null
+                    LockScreenActivity.isForegroundActive
                 ) {
                     continue
                 }
@@ -261,7 +261,7 @@ class AppLockService : Service() {
                     val mainNowMs = SystemClock.elapsedRealtime()
                     val roles = roleResolver.get(mainNowMs)
                     val activeLockPkg = fallbackOverlayController?.currentLockedPackage
-                        ?: LockScreenActivity.activeLockedPackage
+                        ?: LockScreenActivity.activeLockedPackage?.takeIf { LockScreenActivity.isForegroundActive }
                     val action = fallbackSessionEngine.onWindowStateChanged(
                         packageName = pkg,
                         className = topClass,
@@ -324,7 +324,7 @@ class AppLockService : Service() {
     }
 
     private fun showFallbackLock(packageName: String) {
-        if (LockScreenActivity.activeLockedPackage == packageName) return
+        if (LockScreenActivity.isForegroundActive && LockScreenActivity.activeLockedPackage == packageName) return
         val controller = fallbackOverlayController ?: LockOverlayController(
             serviceContext = this,
             scope = serviceScope,

@@ -906,4 +906,136 @@ class ForegroundSessionEngineTest {
         assertEquals(Action.ShowLock(instagram), returnAction)
         assertFalse(unlockStore.isUnlocked(instagram))
     }
+
+    @Test
+    fun `going home after transient overlay clears stuck overlay state and locks instagram`() {
+        val locked = setOf(instagram)
+        unlockStore.currentForegroundPackage = instagram
+        unlockStore.unlock(instagram)
+
+        // Photo Picker / Share Sheet / Notification Shade marks transientOverlayActive = true
+        val overlayAction = engine.onWindowStateChanged(
+            packageName = "com.google.android.providers.media.module",
+            className = "com.android.providers.media.photopicker.PhotoPickerActivity",
+            isOverlayWindow = true,
+            visibleAppPackages = setOf(instagram),
+            hasActiveTransientOverlay = true,
+            nowMs = 20_000L,
+            selfPackage = selfPkg,
+            launcherPackages = launchers,
+            lockedApps = locked,
+            currentlyShowingOverlayPackage = null,
+        )
+        assertEquals(Action.None, overlayAction)
+        assertTrue(unlockStore.isUnlocked(instagram))
+
+        // User goes straight to Home (only launcher visible, no transient overlay present) 200ms later
+        val homeAction = engine.onWindowsChanged(
+            visibleAppPackages = setOf(samsungLauncher),
+            activeAppPackage = samsungLauncher,
+            hasActiveTransientOverlay = false,
+            nowMs = 20_200L,
+            selfPackage = selfPkg,
+            launcherPackages = launchers,
+            lockedApps = locked,
+            currentlyShowingOverlayPackage = null,
+        )
+        assertTrue(homeAction is Action.ScheduleLauncherLock)
+
+        // Grace expires within the 700ms settle window (at 20_560ms) -> Instagram MUST still lock
+        engine.onLauncherGraceExpired(
+            nowMs = 20_200L + ForegroundSessionEngine.LAUNCHER_LOCK_GRACE_MS + 10L,
+            visibleAppPackages = setOf(samsungLauncher),
+            hasActiveTransientOverlay = false,
+            launcherPackages = launchers,
+            activeAppPackage = samsungLauncher,
+        )
+        assertFalse(unlockStore.isUnlocked(instagram))
+
+        // Reopening Instagram triggers the lock prompt
+        val reopenAction = engine.onWindowStateChanged(
+            packageName = instagram,
+            className = "com.instagram.mainactivity.InstagramMainActivity",
+            isOverlayWindow = false,
+            visibleAppPackages = setOf(instagram),
+            hasActiveTransientOverlay = false,
+            nowMs = 21_500L,
+            selfPackage = selfPkg,
+            launcherPackages = launchers,
+            lockedApps = locked,
+            currentlyShowingOverlayPackage = null,
+            activeAppPackage = instagram,
+        )
+        assertEquals(Action.ShowLock(instagram), reopenAction)
+    }
+
+    @Test
+    fun `swiping to recents within 700ms of closing transient overlay still locks instagram`() {
+        val locked = setOf(instagram)
+        unlockStore.currentForegroundPackage = instagram
+        unlockStore.unlock(instagram)
+
+        // Notification shade opens and closes
+        engine.onWindowsChanged(
+            visibleAppPackages = setOf(instagram),
+            activeAppPackage = null,
+            hasActiveTransientOverlay = true,
+            nowMs = 30_000L,
+            selfPackage = selfPkg,
+            launcherPackages = launchers,
+            lockedApps = locked,
+            currentlyShowingOverlayPackage = null,
+        )
+        engine.onWindowsChanged(
+            visibleAppPackages = setOf(instagram),
+            activeAppPackage = instagram,
+            hasActiveTransientOverlay = false,
+            nowMs = 30_150L,
+            selfPackage = selfPkg,
+            launcherPackages = launchers,
+            lockedApps = locked,
+            currentlyShowingOverlayPackage = null,
+        )
+        assertTrue(unlockStore.isUnlocked(instagram))
+
+        // 200ms later (< 700ms OVERLAY_DISMISS_SETTLE_MS), user swipes into One UI Recents
+        val recentsAction = engine.onWindowsChanged(
+            visibleAppPackages = setOf(instagram, samsungLauncher),
+            activeAppPackage = samsungLauncher,
+            hasActiveTransientOverlay = false,
+            nowMs = 30_350L,
+            selfPackage = selfPkg,
+            launcherPackages = launchers,
+            lockedApps = locked,
+            currentlyShowingOverlayPackage = null,
+        )
+        assertEquals(
+            Action.ScheduleLauncherLock(ForegroundSessionEngine.RECENTS_LOCK_GRACE_MS),
+            recentsAction,
+        )
+
+        engine.onLauncherGraceExpired(
+            nowMs = 30_350L + ForegroundSessionEngine.RECENTS_LOCK_GRACE_MS + 10L,
+            visibleAppPackages = setOf(instagram, samsungLauncher),
+            hasActiveTransientOverlay = false,
+            launcherPackages = launchers,
+            activeAppPackage = samsungLauncher,
+        )
+        assertFalse(unlockStore.isUnlocked(instagram))
+
+        val reopenAction = engine.onWindowStateChanged(
+            packageName = instagram,
+            className = "com.instagram.mainactivity.InstagramMainActivity",
+            isOverlayWindow = false,
+            visibleAppPackages = setOf(instagram),
+            hasActiveTransientOverlay = false,
+            nowMs = 31_000L,
+            selfPackage = selfPkg,
+            launcherPackages = launchers,
+            lockedApps = locked,
+            currentlyShowingOverlayPackage = null,
+            activeAppPackage = instagram,
+        )
+        assertEquals(Action.ShowLock(instagram), reopenAction)
+    }
 }

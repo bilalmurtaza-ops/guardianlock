@@ -47,6 +47,10 @@ class LockScreenActivity : AppCompatActivity() {
             private set
 
         @Volatile
+        var isForegroundActive: Boolean = false
+            private set
+
+        @Volatile
         var onOverlayShieldDismissRequested: ((String) -> Unit)? = null
 
         @Volatile
@@ -160,8 +164,18 @@ class LockScreenActivity : AppCompatActivity() {
         updateBiometricButtonVisibility()
     }
 
+    override fun onStart() {
+        super.onStart()
+        if (activeInstance?.get() === this) {
+            isForegroundActive = true
+        }
+    }
+
     override fun onResume() {
         super.onResume()
+        if (activeInstance?.get() === this) {
+            isForegroundActive = true
+        }
         if (::pinPad.isInitialized) {
             pinPad.resumeLockoutCountdownIfNeeded()
             updateBiometricButtonVisibility()
@@ -213,6 +227,9 @@ class LockScreenActivity : AppCompatActivity() {
     }
 
     override fun onStop() {
+        if (activeInstance?.get() === this) {
+            isForegroundActive = false
+        }
         super.onStop()
         relaunchHandler.removeCallbacks(relaunchRunnable)
         if (!isFinishing &&
@@ -232,6 +249,7 @@ class LockScreenActivity : AppCompatActivity() {
         relaunchHandler.removeCallbacks(relaunchRunnable)
         cancelActiveBiometricPrompt()
         if (activeInstance?.get() === this) {
+            isForegroundActive = false
             activeInstance = null
         }
         if (activeLockedPackage == lockedPackageName) {
@@ -336,6 +354,9 @@ class LockScreenActivity : AppCompatActivity() {
         allowClose = true
         relaunchHandler.removeCallbacks(relaunchRunnable)
         cancelActiveBiometricPrompt()
+        if (activeInstance?.get() === this) {
+            isForegroundActive = false
+        }
         if (activeLockedPackage == lockedPackageName) {
             activeLockedPackage = null
         }
@@ -388,6 +409,9 @@ class LockScreenActivity : AppCompatActivity() {
 
     private fun handleUnlockSuccess() {
         isUnlocking = true
+        if (activeInstance?.get() === this) {
+            isForegroundActive = false
+        }
         if (activeLockedPackage == lockedPackageName) {
             activeLockedPackage = null
         }
